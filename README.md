@@ -175,15 +175,15 @@ Android, not optional.
 
 ```bash
 ./gradlew :sdk:assembleRelease    # sdk/build/outputs/aar/sdk-release.aar
-./gradlew :demo:assembleDebug     # demo APK
 ./gradlew :sdk:test               # unit tests
 ```
 
 Requires an Android SDK with platform 34 (`local.properties` → `sdk.dir`, or `ANDROID_HOME`).
 
-The `demo/` module is a test harness app: consent, start/stop, node id, connection state, live
-request counters, and a scrolling SDK log. It consumes the SDK as a Gradle project dependency, so it
-does **not** exercise the `.aar` dependency behaviour described in [Install](#install).
+A demo app lives on the [`dev`](https://github.com/mellowtel-inc/android-sdk/tree/dev) branch: a test
+harness with consent, start/stop, node id, connection state, live request counters, and a scrolling
+SDK log. It consumes the SDK as a Gradle project dependency, so it does **not** exercise the `.aar`
+dependency behaviour described in [Install](#install).
 
 `Mellowtel.setTestEndpoints()` / `runTestJob()` exist for pointing a node at a local server during
 development. They are **no-ops in release builds**.

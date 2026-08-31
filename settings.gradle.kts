@@ -17,4 +17,3 @@ dependencyResolutionManagement {
 rootProject.name = "mellowtel-android"
 
 include(":sdk")
-include(":demo")
