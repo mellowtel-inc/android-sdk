@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mellowtel_notification_channel_name">Mellowtel Service</string>
+    <string name="mellowtel_notification_channel_description">Bandwidth sharing service</string>
+    <string name="mellowtel_notification_title">Mellowtel Active</string>
+    <string name="mellowtel_notification_text">Sharing unused bandwidth</string>
+
+    <string name="mellowtel_consent_title">Support Developer</string>
+    <string name="mellowtel_consent_subtitle">Help keep this app free</string>
+    <!-- %1$s is what the user gets in return, supplied by the host app. -->
+    <string name="mellowtel_consent_message">This app uses Mellowtel to share your unused internet bandwidth. In return, you get %1$s. You can opt out at any time in settings.</string>
+    <string name="mellowtel_consent_message_no_benefit">This app uses Mellowtel to share your unused internet bandwidth. You can opt out at any time in settings.</string>
+    <string name="mellowtel_consent_accept">Accept — Support Developer</string>
+    <string name="mellowtel_consent_decline">Decline</string>
+    <string name="mellowtel_consent_terms">Terms</string>
+    <string name="mellowtel_consent_privacy">Privacy</string>
+
+    <string name="mellowtel_badge_free">100% FREE</string>
+    <string name="mellowtel_badge_unlimited">UNLIMITED</string>
+    <string name="mellowtel_badge_opt_out">OPT OUT\nANYTIME</string>
+</resources>

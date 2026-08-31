@@ -1,0 +1,195 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:background="@drawable/mellowtel_dialog_bg">
+
+    <!-- Gradient header -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:gravity="center_horizontal"
+        android:background="@drawable/mellowtel_header_gradient"
+        android:paddingTop="28dp"
+        android:paddingBottom="24dp">
+
+        <FrameLayout
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:background="@drawable/mellowtel_shield_circle">
+
+            <ImageView
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_gravity="center"
+                android:src="@drawable/ic_mellowtel_shield"
+                android:contentDescription="@string/mellowtel_consent_title" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/mellowtelConsentTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="@string/mellowtel_consent_title"
+            android:textColor="#FFFFFF"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/mellowtelConsentSubtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/mellowtel_consent_subtitle"
+            android:textColor="#EAE6F8"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- Body -->
+    <TextView
+        android:id="@+id/mellowtelConsentMessage"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="28dp"
+        android:paddingEnd="28dp"
+        android:paddingTop="24dp"
+        android:gravity="center"
+        android:lineSpacingExtra="4dp"
+        android:textColor="#3C4257"
+        android:textSize="15sp" />
+
+    <!-- Badges -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingTop="22dp"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp">
+
+        <LinearLayout style="@style/MellowtelBadge">
+            <FrameLayout
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/mellowtel_badge_circle_green">
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_mellowtel_check"
+                    android:contentDescription="@string/mellowtel_badge_free" />
+            </FrameLayout>
+            <TextView style="@style/MellowtelBadgeLabel"
+                android:text="@string/mellowtel_badge_free" />
+        </LinearLayout>
+
+        <LinearLayout style="@style/MellowtelBadge">
+            <FrameLayout
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/mellowtel_badge_circle">
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_mellowtel_infinity"
+                    android:contentDescription="@string/mellowtel_badge_unlimited" />
+            </FrameLayout>
+            <TextView style="@style/MellowtelBadgeLabel"
+                android:text="@string/mellowtel_badge_unlimited" />
+        </LinearLayout>
+
+        <LinearLayout style="@style/MellowtelBadge">
+            <FrameLayout
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/mellowtel_badge_circle">
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_mellowtel_gear"
+                    android:contentDescription="@string/mellowtel_badge_opt_out" />
+            </FrameLayout>
+            <TextView style="@style/MellowtelBadgeLabel"
+                android:text="@string/mellowtel_badge_opt_out" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Actions -->
+    <TextView
+        android:id="@+id/mellowtelConsentAccept"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="24dp"
+        android:layout_marginEnd="24dp"
+        android:layout_marginTop="26dp"
+        android:background="@drawable/mellowtel_accept_button"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:paddingTop="16dp"
+        android:paddingBottom="16dp"
+        android:text="@string/mellowtel_consent_accept"
+        android:textColor="#5B5BD6"
+        android:textSize="16sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/mellowtelConsentDecline"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:paddingTop="14dp"
+        android:paddingBottom="14dp"
+        android:text="@string/mellowtel_consent_decline"
+        android:textColor="#5B5BD6"
+        android:textSize="16sp"
+        android:textStyle="bold" />
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:orientation="horizontal"
+        android:paddingTop="6dp"
+        android:paddingBottom="18dp">
+
+        <TextView
+            android:id="@+id/mellowtelConsentTerms"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:clickable="true"
+            android:focusable="true"
+            android:padding="4dp"
+            android:text="@string/mellowtel_consent_terms"
+            android:textColor="#8A90A6"
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:padding="4dp"
+            android:text="·"
+            android:textColor="#8A90A6"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/mellowtelConsentPrivacy"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:clickable="true"
+            android:focusable="true"
+            android:padding="4dp"
+            android:text="@string/mellowtel_consent_privacy"
+            android:textColor="#8A90A6"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+</LinearLayout>

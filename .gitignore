@@ -1,0 +1,16 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Test harness
+node_modules/
+tools/test-harness/uploads/
+*.log
+
+# Local test harness (mock backend) — kept out of the repo
+tools/

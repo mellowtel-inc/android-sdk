@@ -1,0 +1,281 @@
+package com.mellowtel.sdk.connection
+
+import android.content.Context
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.mellowtel.sdk.constants.Constants
+import com.mellowtel.sdk.constants.Endpoints
+import com.mellowtel.sdk.engine.DataRequest
+import com.mellowtel.sdk.ratelimit.RateLimiter
+import com.mellowtel.sdk.util.Logger
+import com.mellowtel.sdk.util.SpeedTest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.util.concurrent.TimeUnit
+
+/**
+ * The control channel. Ports websockets.ts.
+ *
+ * Singleton: exactly one socket per process, regardless of how many times the service restarts.
+ */
+class WebSocketManager private constructor() {
+
+    companion object {
+        @Volatile
+        private var instance: WebSocketManager? = null
+
+        @JvmStatic
+        fun getInstance(): WebSocketManager = instance ?: synchronized(this) {
+            instance ?: WebSocketManager().also { instance = it }
+        }
+    }
+
+    /**
+     * OkHttp owns the heartbeat: it emits a protocol level ping frame every
+     * [Constants.PING_INTERVAL_MS] and fails the socket if no pong comes back within that window.
+     * The Electron client (ws.ping()) and the Go consumer both use protocol pings, not a text
+     * "ping" frame, so the server has nothing to reply to if we send text.
+     */
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .pingInterval(Constants.PING_INTERVAL_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile
+    private var webSocket: WebSocket? = null
+
+    private var nodeId: String = ""
+
+    @Volatile
+    private var state: ConnectionState = ConnectionState.DISCONNECTED
+
+    private var reconnectAttempts = 0
+
+    @Volatile
+    private var isVoluntarilyDisconnected = false
+
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var healthCheckJob: Job? = null
+
+    /** Set by MellowtelService before [initialize]. */
+    var onJobReceived: ((DataRequest) -> Unit)? = null
+
+    /** requests, batchId, parallelExecutions, delayBetweenExecutionsMs */
+    var onBatchReceived: ((List<DataRequest>, String, Int, Long) -> Unit)? = null
+
+    var onConnectionStateChanged: ((ConnectionState) -> Unit)? = null
+
+    fun initialize(context: Context, identifier: String): Boolean {
+        return try {
+            if (webSocket != null) return true
+            if (state == ConnectionState.CONNECTING) return false
+            if (!RateLimiter.shouldContinue(context, increment = false)) {
+                Logger.warn("Rate limit reached, not connecting")
+                return false
+            }
+            nodeId = identifier
+            isVoluntarilyDisconnected = false
+            reconnectAttempts = 0
+            establishConnection(context)
+        } catch (e: Exception) {
+            Logger.error("initialize failed: ${e.message}", e)
+            false
+        }
+    }
+
+    private fun establishConnection(context: Context): Boolean {
+        return try {
+            setState(ConnectionState.CONNECTING)
+
+            val speedMbps = SpeedTest.getLastSpeed(context)
+            val url = "${Endpoints.wsUrl(context)}?device_id=$nodeId" +
+                "&version=${Constants.VERSION}" +
+                "&platform=${Constants.PLATFORM}" +
+                "&speed_download=$speedMbps"
+
+            val request = Request.Builder().url(url).build()
+            webSocket = client.newWebSocket(request, createWebSocketListener(context.applicationContext))
+            true
+        } catch (e: Exception) {
+            Logger.error("establishConnection failed: ${e.message}", e)
+            setState(ConnectionState.DISCONNECTED)
+            false
+        }
+    }
+
+    private fun createWebSocketListener(context: Context): WebSocketListener =
+        object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                reconnectAttempts = 0
+                setState(ConnectionState.CONNECTED)
+                startHealthCheck(context)
+                Logger.log("WebSocket connected as $nodeId")
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleIncomingMessage(context, text)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                Logger.log("WebSocket closed ($code) $reason")
+                resetSocket()
+                if (!isVoluntarilyDisconnected) reconnect(context)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Logger.error("WebSocket failure: ${t.message}")
+                resetSocket()
+                if (!isVoluntarilyDisconnected) reconnect(context)
+            }
+        }
+
+    private fun handleIncomingMessage(context: Context, data: String) {
+        try {
+            // Some deployments answer with a text pong; nothing to do with it.
+            if (data == "pong" || data == "ping") return
+
+            val element = JsonParser.parseString(data)
+            if (!element.isJsonObject) return
+            val json: JsonObject = element.asJsonObject
+
+            val typeEvent = json.get("type_event")?.takeIf { !it.isJsonNull }?.asString
+            when (typeEvent) {
+                "batch" -> {
+                    handleBatch(context, json)
+                    return
+                }
+                // Server side kill switch: stop taking work until the app restarts the service.
+                "disconnect_device" -> {
+                    Logger.warn("Server asked this device to disconnect")
+                    disconnect(voluntary = true)
+                    return
+                }
+                // Keep-alive frame, nothing to do.
+                "heartbeat" -> return
+            }
+
+            // Heartbeats and control frames carry no url.
+            val url = json.get("url")?.takeIf { !it.isJsonNull }?.asString
+            if (url.isNullOrEmpty()) return
+
+            if (!RateLimiter.shouldContinue(context)) {
+                Logger.warn("Rate limit hit, disconnecting")
+                disconnect(voluntary = true)
+                return
+            }
+
+            val request = DataRequest.fromJsonObject(json)
+            onJobReceived?.invoke(request)
+        } catch (e: Exception) {
+            // A malformed message must never take the node offline.
+            Logger.error("Failed to handle message: ${e.message}", e)
+        }
+    }
+
+    private fun handleBatch(context: Context, json: JsonObject) {
+        try {
+            val rawArray = json.get("batch_array") ?: return
+            val arrayJson = if (rawArray.isJsonArray) rawArray.asJsonArray
+            else JsonParser.parseString(rawArray.asString).asJsonArray
+
+            val batchId = json.get("batch_id")?.takeIf { !it.isJsonNull }?.asString ?: ""
+            val parallel = json.get("parallel_executions_batch")
+                ?.takeIf { !it.isJsonNull }?.asInt?.coerceAtLeast(1) ?: 1
+            val delay = json.get("delay_between_executions")
+                ?.takeIf { !it.isJsonNull }?.asLong ?: 0L
+
+            val requests = mutableListOf<DataRequest>()
+            for (item in arrayJson) {
+                if (!item.isJsonObject) continue
+                if (!RateLimiter.shouldContinue(context)) {
+                    Logger.warn("Rate limit hit mid batch, dropping remaining jobs")
+                    break
+                }
+                requests.add(DataRequest.fromJsonObject(item.asJsonObject))
+            }
+
+            if (requests.isEmpty()) return
+            onBatchReceived?.invoke(requests, batchId, parallel, delay)
+        } catch (e: Exception) {
+            Logger.error("Failed to handle batch: ${e.message}", e)
+        }
+    }
+
+    private fun startHealthCheck(context: Context) {
+        healthCheckJob?.cancel()
+        healthCheckJob = scope.launch {
+            while (isActive) {
+                delay(Constants.HEALTH_CHECK_INTERVAL_MS)
+                if (webSocket == null && !isVoluntarilyDisconnected) {
+                    Logger.log("Health check: socket dead, reconnecting")
+                    reconnect(context)
+                }
+            }
+        }
+    }
+
+    private fun reconnect(context: Context) {
+        if (isVoluntarilyDisconnected) return
+        if (reconnectAttempts >= Constants.MAX_RECONNECT_ATTEMPTS) {
+            Logger.warn("Max reconnect attempts reached")
+            setState(ConnectionState.DISCONNECTED)
+            return
+        }
+        reconnectAttempts++
+        setState(ConnectionState.RECONNECTING)
+        scope.launch {
+            delay(Constants.RECONNECT_DELAY_MS)
+            if (!isVoluntarilyDisconnected) establishConnection(context)
+        }
+    }
+
+    @JvmOverloads
+    fun disconnect(voluntary: Boolean = false) {
+        isVoluntarilyDisconnected = voluntary
+        if (voluntary) reconnectAttempts = -1  // sentinel: never auto-reconnect again
+        resetSocket()
+    }
+
+    private fun resetSocket() {
+        healthCheckJob?.cancel()
+        try { webSocket?.close(1000, "closing") } catch (_: Exception) {}
+        webSocket = null
+        setState(ConnectionState.DISCONNECTED)
+    }
+
+    private fun setState(next: ConnectionState) {
+        state = next
+        try { onConnectionStateChanged?.invoke(next) } catch (_: Exception) {}
+    }
+
+    fun getState(): ConnectionState = state
+
+    fun isConnected(): Boolean = state == ConnectionState.CONNECTED
+
+    /**
+     * Tears the connection down and drops the job callbacks.
+     *
+     * The coroutine scope stays alive: this is a process wide singleton and the host service may be
+     * restarted by the system, at which point [initialize] must be able to schedule timers again.
+     */
+    fun destroy() {
+        disconnect(voluntary = true)
+        onJobReceived = null
+        onBatchReceived = null
+        onConnectionStateChanged = null
+    }
+}
