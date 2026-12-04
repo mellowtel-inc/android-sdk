@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.mellowtel.sdk.connection.WebSocketManager
+import com.mellowtel.sdk.consent.ConsentManager
 import com.mellowtel.sdk.constants.Constants
 import com.mellowtel.sdk.engine.CrawlEngine
 import com.mellowtel.sdk.engine.DataRequest
@@ -29,7 +30,16 @@ class MellowtelService : Service() {
         super.onCreate()
         try {
             createNotificationChannel()
+            // startForegroundService() requires this call even when we are about to stop.
             startForeground(Constants.NOTIFICATION_ID, buildNotification())
+
+            // Android can recreate a sticky service on its own, without start() being called.
+            // Never open the socket unless the user has opted in.
+            if (!ConsentManager.isOptedIn(this)) {
+                Logger.warn("MellowtelService not started: user has not opted in")
+                stopSelf()
+                return
+            }
 
             val engine = CrawlEngine(this)
             crawlEngine = engine
@@ -56,6 +66,13 @@ class MellowtelService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Covers a sticky restart and consent withdrawn while the service was alive.
+        if (!ConsentManager.isOptedIn(this)) {
+            Logger.warn("MellowtelService stopping: user has not opted in")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         try {
             if (intent?.action == ACTION_TEST_JOB) {
                 val json = intent.getStringExtra(EXTRA_JOB_JSON)

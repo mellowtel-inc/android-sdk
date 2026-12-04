@@ -140,7 +140,12 @@ class ContentExtractor(private val pool: WebViewPool) {
                 onDone()
                 return
             }
-            val script = buildActionScript(actions[index])
+            val action = actions[index]
+            if (action["type"]?.toString()?.lowercase() == "wait") {
+                runWait(webView, action) { step(index + 1) }
+                return
+            }
+            val script = buildActionScript(action)
             if (script == null) {
                 step(index + 1)
                 return
@@ -158,6 +163,41 @@ class ContentExtractor(private val pool: WebViewPool) {
         step(0)
     }
 
+    /**
+     * The wait action, matching Electron: with a selector, poll until it appears (up to the
+     * action's timeoutMs); otherwise sleep for `milliseconds`. Runs on the main thread and never
+     * blocks it. The job's own timeout still bounds the whole run.
+     */
+    private fun runWait(webView: WebView, action: Map<String, Any>, onDone: () -> Unit) {
+        val main = Handler(Looper.getMainLooper())
+        val selector = action["selector"]?.toString()?.takeIf { it.isNotBlank() }
+        if (selector == null) {
+            main.postDelayed(onDone, waitDurationMs(action))
+            return
+        }
+
+        val deadline = System.currentTimeMillis() + waitTimeoutMs(action)
+        val probe = "!!document.querySelector(${jsString(selector)})"
+        fun poll() {
+            try {
+                webView.evaluateJavascript(probe) { found ->
+                    when {
+                        found == "true" -> onDone()
+                        System.currentTimeMillis() >= deadline -> {
+                            Logger.warn("wait: selector $selector not found before timeout")
+                            onDone()
+                        }
+                        else -> main.postDelayed({ poll() }, WAIT_POLL_MS)
+                    }
+                }
+            } catch (e: Exception) {
+                Logger.warn("wait failed: ${e.message}")
+                onDone()
+            }
+        }
+        poll()
+    }
+
     /** Translates one wire action into JavaScript. Unknown types are skipped. */
     private fun buildActionScript(action: Map<String, Any>): String? {
         val type = action["type"]?.toString() ?: return null
@@ -167,7 +207,6 @@ class ContentExtractor(private val pool: WebViewPool) {
         return when (type.lowercase()) {
             "click" -> selector?.let { "document.querySelector($it)?.click();" }
             "scroll" -> "window.scrollTo(0, document.body.scrollHeight);"
-            "wait" -> "void(0);"
             "fill", "type" -> if (selector != null && value != null) {
                 "(function(){var e=document.querySelector($selector);" +
                     "if(e){e.value=$value;" +
@@ -261,7 +300,22 @@ class ContentExtractor(private val pool: WebViewPool) {
 
     private fun jsString(value: String): String = gson.toJson(value)
 
-    private companion object {
+    internal companion object {
         const val ACTION_GAP_MS = 250L
+        const val WAIT_POLL_MS = 100L
+        const val MAX_WAIT_MS = 30_000L
+        const val DEFAULT_WAIT_TIMEOUT_MS = 10_000L
+
+        /** `milliseconds` of a plain wait, clamped to 0..MAX_WAIT_MS. Gson hands numbers over as Double. */
+        internal fun waitDurationMs(action: Map<String, Any>): Long =
+            action.numberOrNull("milliseconds")?.coerceIn(0L, MAX_WAIT_MS) ?: 0L
+
+        /** How long a selector wait may poll: the action's timeoutMs, else the default. */
+        internal fun waitTimeoutMs(action: Map<String, Any>): Long =
+            action.numberOrNull("timeoutMs")?.takeIf { it > 0 }?.coerceAtMost(MAX_WAIT_MS)
+                ?: DEFAULT_WAIT_TIMEOUT_MS
+
+        private fun Map<String, Any>.numberOrNull(key: String): Long? =
+            this[key]?.toString()?.toDoubleOrNull()?.toLong()
     }
 }

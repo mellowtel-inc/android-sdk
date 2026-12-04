@@ -98,7 +98,11 @@ class CrawlEngine(context: Context) {
                         return@withTimeout CrawlResult.Error("HTTP ${response.code}")
                     }
                     val html = response.body?.string().orEmpty()
-                    CrawlResult.Success(html = html, markdown = "", text = "")
+                    CrawlResult.Success(
+                        html = html,
+                        markdown = if (request.saveMarkdown) toMarkdown(html) else "",
+                        text = if (request.saveText) extractor.extractText(html) else ""
+                    )
                 }
             }
         } catch (e: Exception) {
