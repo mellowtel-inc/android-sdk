@@ -67,9 +67,14 @@ class CrawlEngine(context: Context) {
 
             when (result) {
                 is CrawlResult.Success -> {
-                    uploader.saveCrawl(request, result, nodeIdentifier(), saveEndpointOverride())
-                    RequestCounter.incrementRequestCount(appContext)
-                    Logger.log("Job ${request.recordID} completed")
+                    // Like Electron, a job only counts once its result reached the server.
+                    val uploaded = uploader.saveCrawl(request, result, nodeIdentifier(), saveEndpointOverride())
+                    if (uploaded) {
+                        RequestCounter.incrementRequestCount(appContext)
+                        Logger.log("Job ${request.recordID} completed")
+                    } else {
+                        Logger.error("Job ${request.recordID} failed: result could not be uploaded")
+                    }
                 }
                 is CrawlResult.Error -> {
                     Logger.error("Job ${request.recordID} failed: ${result.message}")
@@ -98,7 +103,13 @@ class CrawlEngine(context: Context) {
                         return@withTimeout CrawlResult.Error("HTTP ${response.code}")
                     }
                     val html = response.body?.string().orEmpty()
-                    CrawlResult.Success(html = html, markdown = "", text = "")
+                    CrawlResult.Success(
+                        html = html,
+                        markdown = if (request.saveMarkdown) toMarkdown(html) else "",
+                        text = if (request.saveText) extractor.extractText(html) else "",
+                        statusCode = response.code,
+                        finalUrl = response.request.url.toString()
+                    )
                 }
             }
         } catch (e: Exception) {
@@ -143,7 +154,9 @@ class CrawlEngine(context: Context) {
                     CrawlResult.Success(
                         html = body,
                         markdown = if (request.saveMarkdown) toMarkdown(body) else "",
-                        text = body
+                        text = body,
+                        statusCode = response.code,
+                        finalUrl = response.request.url.toString()
                     )
                 }
             }

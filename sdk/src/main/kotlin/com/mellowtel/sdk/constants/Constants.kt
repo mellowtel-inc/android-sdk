@@ -14,8 +14,8 @@ object Constants {
     const val PING_INTERVAL_MS = 60_000L           // 60 seconds
     const val PONG_TIMEOUT_MS = 5_000L             // 5 seconds
     const val HEALTH_CHECK_INTERVAL_MS = 900_000L  // 15 minutes
-    const val MAX_RECONNECT_ATTEMPTS = 5
-    const val RECONNECT_DELAY_MS = 5_000L          // 5 seconds
+    const val RECONNECT_DELAY_MS = 5_000L          // first retry; doubles on each failure
+    const val MAX_RECONNECT_DELAY_MS = 300_000L    // retries never wait longer than 5 minutes
     const val JOB_TIMEOUT_MS = 60_000L             // 60 seconds per job
     const val MARKDOWN_TIMEOUT_MS = 15_000L        // cap on HTML -> Markdown conversion
     const val WEBVIEW_ACQUIRE_TIMEOUT_MS = 50_000L
@@ -33,6 +33,8 @@ object Constants {
     const val PREF_REQUEST_COUNT_TOTAL = "mellowtel_request_count_total"
     const val PREF_REQUEST_COUNT_DAILY = "mellowtel_request_count_daily"
     const val PREF_CONFIG_KEY = "mellowtel_config_key"
+    /** True between the app's start() and stop(); the boot receiver only restarts a node the app left running. */
+    const val PREF_SERVICE_ENABLED = "mellowtel_service_enabled"
 
     const val PLATFORM = "android"
 

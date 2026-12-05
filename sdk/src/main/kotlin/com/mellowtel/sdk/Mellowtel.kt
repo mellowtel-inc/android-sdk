@@ -47,6 +47,7 @@ object Mellowtel {
             Logger.log("User not opted in, not starting")
             return
         }
+        StorageHelper(context).putBoolean(Constants.PREF_SERVICE_ENABLED, true)
         try {
             val intent = Intent(context, MellowtelService::class.java)
             ContextCompat.startForegroundService(context, intent)
@@ -58,6 +59,7 @@ object Mellowtel {
     /** Stops the service and closes the socket. */
     @JvmStatic
     fun stop(context: Context) {
+        StorageHelper(context).putBoolean(Constants.PREF_SERVICE_ENABLED, false)
         try {
             context.stopService(Intent(context, MellowtelService::class.java))
         } catch (e: Exception) {

@@ -1,6 +1,8 @@
 package com.mellowtel.sdk.connection
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.mellowtel.sdk.constants.Constants
@@ -22,6 +24,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 /**
  * The control channel. Ports websockets.ts.
@@ -38,6 +41,18 @@ class WebSocketManager private constructor() {
         fun getInstance(): WebSocketManager = instance ?: synchronized(this) {
             instance ?: WebSocketManager().also { instance = it }
         }
+
+        /**
+         * Wait before reconnect attempt [attempt] (1 based): 5s, 10s, 20s ... capped at 5 minutes.
+         * Never gives up: a phone that was offline for an hour must come back on its own.
+         */
+        internal fun reconnectDelayMs(attempt: Int): Long {
+            val shift = (attempt - 1).coerceIn(0, 16)
+            return (Constants.RECONNECT_DELAY_MS shl shift).coerceAtMost(Constants.MAX_RECONNECT_DELAY_MS)
+        }
+
+        /** Up to 20% extra, so phones that lost the same network don't all reconnect at once. */
+        private fun withJitter(ms: Long): Long = ms + Random.nextLong(ms / 5 + 1)
     }
 
     /**
@@ -67,6 +82,12 @@ class WebSocketManager private constructor() {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var healthCheckJob: Job? = null
 
+    /** Guards [reconnectJob], [reconnectAttempts] and socket creation across socket, network and timer threads. */
+    private val lock = Any()
+    private var reconnectJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var networkContext: Context? = null
+
     /** Set by MellowtelService before [initialize]. */
     var onJobReceived: ((DataRequest) -> Unit)? = null
 
@@ -74,6 +95,9 @@ class WebSocketManager private constructor() {
     var onBatchReceived: ((List<DataRequest>, String, Int, Long) -> Unit)? = null
 
     var onConnectionStateChanged: ((ConnectionState) -> Unit)? = null
+
+    /** The server sent disconnect_device. Called after the socket is closed, on a socket thread. */
+    var onServerDisconnect: (() -> Unit)? = null
 
     fun initialize(context: Context, identifier: String): Boolean {
         return try {
@@ -84,16 +108,26 @@ class WebSocketManager private constructor() {
                 return false
             }
             nodeId = identifier
-            isVoluntarilyDisconnected = false
-            reconnectAttempts = 0
-            establishConnection(context)
+            val appContext = context.applicationContext
+            val connecting = synchronized(lock) {
+                isVoluntarilyDisconnected = false
+                reconnectAttempts = 0
+                reconnectJob?.cancel()
+                reconnectJob = null
+                establishConnection(appContext)
+            }
+            startHealthCheck(appContext)
+            watchNetwork(appContext)
+            connecting
         } catch (e: Exception) {
             Logger.error("initialize failed: ${e.message}", e)
             false
         }
     }
 
+    /** Callers hold [lock]. */
     private fun establishConnection(context: Context): Boolean {
+        if (webSocket != null) return true
         return try {
             setState(ConnectionState.CONNECTING)
 
@@ -116,9 +150,8 @@ class WebSocketManager private constructor() {
     private fun createWebSocketListener(context: Context): WebSocketListener =
         object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                reconnectAttempts = 0
+                synchronized(lock) { reconnectAttempts = 0 }
                 setState(ConnectionState.CONNECTED)
-                startHealthCheck(context)
                 Logger.log("WebSocket connected as $nodeId")
             }
 
@@ -132,14 +165,12 @@ class WebSocketManager private constructor() {
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 Logger.log("WebSocket closed ($code) $reason")
-                resetSocket()
-                if (!isVoluntarilyDisconnected) reconnect(context)
+                onSocketGone(context, webSocket)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Logger.error("WebSocket failure: ${t.message}")
-                resetSocket()
-                if (!isVoluntarilyDisconnected) reconnect(context)
+                onSocketGone(context, webSocket)
             }
         }
 
@@ -162,6 +193,7 @@ class WebSocketManager private constructor() {
                 "disconnect_device" -> {
                     Logger.warn("Server asked this device to disconnect")
                     disconnect(voluntary = true)
+                    try { onServerDisconnect?.invoke() } catch (_: Exception) {}
                     return
                 }
                 // Keep-alive frame, nothing to do.
@@ -215,6 +247,20 @@ class WebSocketManager private constructor() {
         }
     }
 
+    /** A socket closed or failed. Ignores sockets that were already replaced by a newer one. */
+    private fun onSocketGone(context: Context, socket: WebSocket) {
+        synchronized(lock) {
+            val current = webSocket
+            if (current != null && current !== socket) return
+            resetSocket()
+        }
+        scheduleReconnect(context)
+    }
+
+    /**
+     * Backstop for anything the socket callbacks and the network watcher miss. Runs for as long as
+     * the node is meant to be online, including while it is offline, which is exactly when it matters.
+     */
     private fun startHealthCheck(context: Context) {
         healthCheckJob?.cancel()
         healthCheckJob = scope.launch {
@@ -222,36 +268,85 @@ class WebSocketManager private constructor() {
                 delay(Constants.HEALTH_CHECK_INTERVAL_MS)
                 if (webSocket == null && !isVoluntarilyDisconnected) {
                     Logger.log("Health check: socket dead, reconnecting")
-                    reconnect(context)
+                    scheduleReconnect(context)
                 }
             }
         }
     }
 
-    private fun reconnect(context: Context) {
-        if (isVoluntarilyDisconnected) return
-        if (reconnectAttempts >= Constants.MAX_RECONNECT_ATTEMPTS) {
-            Logger.warn("Max reconnect attempts reached")
-            setState(ConnectionState.DISCONNECTED)
-            return
-        }
-        reconnectAttempts++
-        setState(ConnectionState.RECONNECTING)
-        scope.launch {
-            delay(Constants.RECONNECT_DELAY_MS)
-            if (!isVoluntarilyDisconnected) establishConnection(context)
+    /** Retries with a growing wait (see [reconnectDelayMs]) until connected or told to stop. */
+    private fun scheduleReconnect(context: Context) {
+        synchronized(lock) {
+            if (isVoluntarilyDisconnected || webSocket != null) return
+            if (reconnectJob?.isActive == true) return
+            reconnectAttempts++
+            val waitMs = withJitter(reconnectDelayMs(reconnectAttempts))
+            setState(ConnectionState.RECONNECTING)
+            Logger.log("Reconnecting in ${waitMs / 1000}s (attempt $reconnectAttempts)")
+            reconnectJob = scope.launch {
+                delay(waitMs)
+                synchronized(lock) {
+                    reconnectJob = null
+                    if (!isVoluntarilyDisconnected) establishConnection(context)
+                }
+            }
         }
     }
 
+    /** The network came back: skip the remaining wait and connect now. */
+    private fun connectNow(context: Context) {
+        synchronized(lock) {
+            if (isVoluntarilyDisconnected || webSocket != null) return
+            Logger.log("Network available, reconnecting now")
+            reconnectJob?.cancel()
+            reconnectJob = null
+            reconnectAttempts = 0
+            establishConnection(context)
+        }
+    }
+
+    private fun watchNetwork(context: Context) {
+        if (networkCallback != null) return
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = connectNow(context)
+        }
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+            networkContext = context
+        } catch (e: Exception) {
+            Logger.warn("Could not watch network changes: ${e.message}")
+        }
+    }
+
+    private fun stopWatchingNetwork() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        try {
+            networkContext?.getSystemService(ConnectivityManager::class.java)
+                ?.unregisterNetworkCallback(callback)
+        } catch (_: Exception) {}
+    }
+
+    /** voluntary = stay offline until [initialize] is called again (server kill switch, rate limit, stop). */
     @JvmOverloads
     fun disconnect(voluntary: Boolean = false) {
-        isVoluntarilyDisconnected = voluntary
-        if (voluntary) reconnectAttempts = -1  // sentinel: never auto-reconnect again
-        resetSocket()
+        synchronized(lock) {
+            isVoluntarilyDisconnected = voluntary
+            if (voluntary) {
+                reconnectJob?.cancel()
+                reconnectJob = null
+            }
+            resetSocket()
+        }
+        if (voluntary) {
+            healthCheckJob?.cancel()
+            stopWatchingNetwork()
+        }
     }
 
     private fun resetSocket() {
-        healthCheckJob?.cancel()
         try { webSocket?.close(1000, "closing") } catch (_: Exception) {}
         webSocket = null
         setState(ConnectionState.DISCONNECTED)
@@ -277,5 +372,6 @@ class WebSocketManager private constructor() {
         onJobReceived = null
         onBatchReceived = null
         onConnectionStateChanged = null
+        onServerDisconnect = null
     }
 }
