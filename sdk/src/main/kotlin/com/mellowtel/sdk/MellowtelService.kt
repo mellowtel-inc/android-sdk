@@ -6,8 +6,11 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.mellowtel.sdk.connection.WebSocketManager
 import com.mellowtel.sdk.consent.ConsentManager
 import com.mellowtel.sdk.constants.Constants
@@ -54,6 +57,11 @@ class MellowtelService : Service() {
             }
             wsManager.onConnectionStateChanged = { state ->
                 Logger.log("Connection state: $state")
+            }
+            // Server kill switch: an idle foreground service with a permanent notification does
+            // nothing useful, so shut down. The app's next start() brings the node back.
+            wsManager.onServerDisconnect = {
+                Handler(Looper.getMainLooper()).post { shutDown("server sent disconnect_device") }
             }
 
             val nodeId = IdentityManager.getOrGenerateIdentifier(this, getConfigKey())
@@ -111,6 +119,17 @@ class MellowtelService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /** Removes the notification and stops the service; onDestroy releases the socket and engine. */
+    private fun shutDown(reason: String) {
+        Logger.log("MellowtelService shutting down: $reason")
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (e: Exception) {
+            Logger.warn("stopForeground failed: ${e.message}")
+        }
+        stopSelf()
+    }
 
     companion object {
         /** Test-only: feeds a DataRequest straight into the engine, bypassing the socket. */

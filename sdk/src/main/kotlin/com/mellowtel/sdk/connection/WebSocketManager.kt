@@ -75,6 +75,9 @@ class WebSocketManager private constructor() {
 
     var onConnectionStateChanged: ((ConnectionState) -> Unit)? = null
 
+    /** The server sent disconnect_device. Called after the socket is closed, on a socket thread. */
+    var onServerDisconnect: (() -> Unit)? = null
+
     fun initialize(context: Context, identifier: String): Boolean {
         return try {
             if (webSocket != null) return true
@@ -162,6 +165,7 @@ class WebSocketManager private constructor() {
                 "disconnect_device" -> {
                     Logger.warn("Server asked this device to disconnect")
                     disconnect(voluntary = true)
+                    try { onServerDisconnect?.invoke() } catch (_: Exception) {}
                     return
                 }
                 // Keep-alive frame, nothing to do.
@@ -277,5 +281,6 @@ class WebSocketManager private constructor() {
         onJobReceived = null
         onBatchReceived = null
         onConnectionStateChanged = null
+        onServerDisconnect = null
     }
 }
