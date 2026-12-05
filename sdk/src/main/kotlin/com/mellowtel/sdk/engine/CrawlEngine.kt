@@ -67,9 +67,14 @@ class CrawlEngine(context: Context) {
 
             when (result) {
                 is CrawlResult.Success -> {
-                    uploader.saveCrawl(request, result, nodeIdentifier(), saveEndpointOverride())
-                    RequestCounter.incrementRequestCount(appContext)
-                    Logger.log("Job ${request.recordID} completed")
+                    // Like Electron, a job only counts once its result reached the server.
+                    val uploaded = uploader.saveCrawl(request, result, nodeIdentifier(), saveEndpointOverride())
+                    if (uploaded) {
+                        RequestCounter.incrementRequestCount(appContext)
+                        Logger.log("Job ${request.recordID} completed")
+                    } else {
+                        Logger.error("Job ${request.recordID} failed: result could not be uploaded")
+                    }
                 }
                 is CrawlResult.Error -> {
                     Logger.error("Job ${request.recordID} failed: ${result.message}")

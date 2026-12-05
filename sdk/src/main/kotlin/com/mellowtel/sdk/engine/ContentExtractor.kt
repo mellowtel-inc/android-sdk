@@ -26,6 +26,40 @@ sealed class CrawlResult {
     data class Error(val message: String) : CrawlResult()
 }
 
+/**
+ * One pending "wait for a page load" at a time. Whichever comes first, a navigation or the
+ * timeout, continues the action list exactly once. Main thread only.
+ */
+internal class NavigationWatcher {
+    private var pending: (() -> Unit)? = null
+    private var timeout: Runnable? = null
+    private var handler: Handler? = null
+
+    fun expect(main: Handler, timeoutMs: Long, onDone: () -> Unit) {
+        cancel()
+        pending = onDone
+        handler = main
+        val t = Runnable { fire() }
+        timeout = t
+        main.postDelayed(t, timeoutMs)
+    }
+
+    /** A page finished loading, or the URL changed in page. */
+    fun navigated() = fire()
+
+    fun cancel() {
+        timeout?.let { handler?.removeCallbacks(it) }
+        pending = null
+        timeout = null
+    }
+
+    private fun fire() {
+        val done = pending ?: return
+        cancel()
+        done()
+    }
+}
+
 /** Loads a URL in a pooled WebView and pulls the rendered DOM back out. */
 class ContentExtractor(private val pool: WebViewPool) {
 
@@ -91,16 +125,31 @@ class ContentExtractor(private val pool: WebViewPool) {
                 if (settled.compareAndSet(false, true) && cont.isActive) cont.resume(result)
             }
 
+            // Only the first load starts the job. Later loads (a click that navigates, a redirect)
+            // must not run the actions again; they only end a pending navigation wait.
+            val started = AtomicBoolean(false)
+            val navigation = NavigationWatcher()
+
             main.post {
                 try {
                     webView.webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView, url: String) {
+                            if (!started.compareAndSet(false, true)) {
+                                navigation.navigated()
+                                return
+                            }
                             val waitMs = request.waitBeforeScraping.coerceIn(0, 30) * 1000L
                             main.postDelayed({
-                                runActions(view, request.actions) {
+                                runActions(view, request.actions, navigation) {
                                     extractContent(view, request) { result -> finish(result) }
                                 }
                             }, waitMs)
+                        }
+
+                        // In-page navigation (history.pushState in single-page apps), like
+                        // Electron's did-navigate-in-page.
+                        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                            if (started.get()) navigation.navigated()
                         }
 
                         override fun onReceivedError(
@@ -128,6 +177,7 @@ class ContentExtractor(private val pool: WebViewPool) {
     private fun runActions(
         webView: WebView,
         actions: List<Map<String, Any>>,
+        navigation: NavigationWatcher,
         onDone: () -> Unit
     ) {
         if (actions.isEmpty()) {
@@ -150,13 +200,23 @@ class ContentExtractor(private val pool: WebViewPool) {
                 step(index + 1)
                 return
             }
+            val main = Handler(Looper.getMainLooper())
+            val next = { step(index + 1) }
             try {
-                webView.evaluateJavascript(script) {
-                    // Give the page a beat to react before the next action.
-                    Handler(Looper.getMainLooper()).postDelayed({ step(index + 1) }, ACTION_GAP_MS)
+                if (mayNavigate(action)) {
+                    // Like Electron: after a click, wait up to 2s for a page load (or an in-page
+                    // navigation), then carry on either way.
+                    navigation.expect(main, NAVIGATION_WAIT_MS, next)
+                    webView.evaluateJavascript(script, null)
+                } else {
+                    webView.evaluateJavascript(script) {
+                        // Give the page a beat to react before the next action.
+                        main.postDelayed(next, ACTION_GAP_MS)
+                    }
                 }
             } catch (e: Exception) {
                 Logger.warn("Action ${index} failed: ${e.message}")
+                navigation.cancel()
                 step(index + 1)
             }
         }
@@ -207,12 +267,21 @@ class ContentExtractor(private val pool: WebViewPool) {
         return when (type.lowercase()) {
             "click" -> selector?.let { "document.querySelector($it)?.click();" }
             "scroll" -> "window.scrollTo(0, document.body.scrollHeight);"
-            "fill", "type" -> if (selector != null && value != null) {
-                "(function(){var e=document.querySelector($selector);" +
-                    "if(e){e.value=$value;" +
-                    "e.dispatchEvent(new Event('input',{bubbles:true}));" +
-                    "e.dispatchEvent(new Event('change',{bubbles:true}));}})();"
+            // Electron's fill: replace the value of the element matching `selector`.
+            "fill" -> if (selector != null && value != null) {
+                setValueScript("document.querySelector($selector)", value, append = false)
             } else null
+            // Electron's type: type `text` into the focused element. Android's older form
+            // (`selector` + `value`) is still accepted.
+            "type" -> {
+                val text = action["text"]?.toString()?.let { jsString(it) } ?: value
+                when {
+                    text == null -> null
+                    selector != null ->
+                        setValueScript("document.querySelector($selector)", text, append = true)
+                    else -> setValueScript("document.activeElement", text, append = true)
+                }
+            }
             "submit" -> selector?.let { "document.querySelector($it)?.submit();" }
             "evaluate", "script" -> action["script"]?.toString()
             else -> null
@@ -301,7 +370,38 @@ class ContentExtractor(private val pool: WebViewPool) {
     private fun jsString(value: String): String = gson.toJson(value)
 
     internal companion object {
+        /**
+         * Sets a form value so React, Vue and Angular notice it. Assigning `el.value` directly is
+         * swallowed by React's value tracker; calling the prototype's native setter is not. Content
+         * editable elements get `insertText`, which frameworks treat as real typing.
+         *
+         * @param target JavaScript expression for the element.
+         * @param value already JSON-encoded string literal.
+         */
+        internal fun setValueScript(target: String, value: String, append: Boolean): String =
+            "(function(){var e=$target;if(!e)return false;var v=$value;" +
+                "if(e.focus)e.focus();" +
+                "if(e.isContentEditable){" +
+                (if (append) "" else "e.textContent='';") +
+                "document.execCommand('insertText',false,v);return true;}" +
+                "if(!('value' in e))return false;" +
+                "var next=${if (append) "(e.value||'')+v" else "v"};" +
+                "var p=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:" +
+                "e instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;" +
+                "var d=Object.getOwnPropertyDescriptor(p,'value');" +
+                "if(d&&d.set){d.set.call(e,next);}else{e.value=next;}" +
+                "e.dispatchEvent(new Event('input',{bubbles:true}));" +
+                "e.dispatchEvent(new Event('change',{bubbles:true}));return true;})();"
+
         const val ACTION_GAP_MS = 250L
+        const val NAVIGATION_WAIT_MS = 2_000L
+
+        /** Actions after which Electron waits for a possible page load. */
+        internal fun mayNavigate(action: Map<String, Any>): Boolean =
+            when (action["type"]?.toString()?.lowercase()) {
+                "click", "dblclick", "submit", "press" -> true
+                else -> false
+            }
         const val WAIT_POLL_MS = 100L
         const val MAX_WAIT_MS = 30_000L
         const val DEFAULT_WAIT_TIMEOUT_MS = 10_000L

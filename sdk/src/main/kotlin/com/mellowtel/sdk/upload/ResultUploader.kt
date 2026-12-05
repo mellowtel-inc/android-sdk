@@ -5,15 +5,26 @@ import com.mellowtel.sdk.engine.CrawlResult
 import com.mellowtel.sdk.engine.DataRequest
 import com.mellowtel.sdk.util.Logger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** Ships a finished crawl back to the Mellowtel backend. Ports put-to-signed.ts. */
-class ResultUploader {
+/**
+ * Ships a finished crawl back to the Mellowtel backend. Ports put-to-signed.ts.
+ *
+ * Unlike Electron, a failed upload is retried: phones drop off the network far more often than
+ * desktops. Only failures that can succeed later are retried (network errors, HTTP 408, 429, 5xx).
+ *
+ * @param retryDelaysMs pause before each retry; its size is the number of retries.
+ */
+class ResultUploader(
+    private val retryDelaysMs: List<Long> = DEFAULT_RETRY_DELAYS_MS
+) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -50,21 +61,10 @@ class ResultUploader {
                 if (request.saveText) addProperty("text", result.text)
             }
 
-            val body = json.toString().toRequestBody(JSON_MEDIA)
             val endpoint = endpointOverride.ifEmpty { request.saveHtmlEndpoint }
-            val httpRequest = Request.Builder()
-                .url(endpoint)
-                .post(body)
-                .build()
-
-            client.newCall(httpRequest).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Logger.error("Upload failed for ${request.recordID}: ${response.code}")
-                    return@withContext false
-                }
-                Logger.log("Uploaded ${request.recordID}")
-                true
-            }
+            val ok = postWithRetry(endpoint, json.toString(), "Upload ${request.recordID}")
+            if (ok) Logger.log("Uploaded ${request.recordID}")
+            ok
         } catch (e: Exception) {
             Logger.error("Upload error for ${request.recordID}: ${e.message}", e)
             false
@@ -88,18 +88,52 @@ class ResultUploader {
                 addProperty("BATCH_execution", request.batchExecution)
                 addProperty("batch_id", request.batchId ?: "")
             }
-            val httpRequest = Request.Builder()
-                .url(endpointOverride.ifEmpty { request.saveHtmlEndpoint })
-                .post(json.toString().toRequestBody(JSON_MEDIA))
-                .build()
-            client.newCall(httpRequest).execute().use { it.isSuccessful }
+            postWithRetry(
+                endpointOverride.ifEmpty { request.saveHtmlEndpoint },
+                json.toString(),
+                "Unreachable report ${request.recordID}"
+            )
         } catch (e: Exception) {
             Logger.error("Unreachable report failed: ${e.message}")
             false
         }
     }
 
-    private companion object {
+    /**
+     * POSTs [body], retrying transient failures. Returns true once the server accepts it, false
+     * when every attempt failed or the server rejected it outright.
+     */
+    private suspend fun postWithRetry(endpoint: String, body: String, label: String): Boolean {
+        val attempts = retryDelaysMs.size + 1
+        for (attempt in 1..attempts) {
+            val retryable = try {
+                val httpRequest = Request.Builder()
+                    .url(endpoint)
+                    .post(body.toRequestBody(JSON_MEDIA))
+                    .build()
+                client.newCall(httpRequest).execute().use { response ->
+                    if (response.isSuccessful) return true
+                    Logger.warn("$label: HTTP ${response.code} (attempt $attempt/$attempts)")
+                    isRetryable(response.code)
+                }
+            } catch (e: IOException) {
+                Logger.warn("$label: ${e.message} (attempt $attempt/$attempts)")
+                true
+            }
+            if (!retryable) {
+                Logger.error("$label failed: server rejected it, not retrying")
+                return false
+            }
+            if (attempt < attempts) delay(retryDelaysMs[attempt - 1])
+        }
+        Logger.error("$label failed after $attempts attempts")
+        return false
+    }
+
+    internal companion object {
         val JSON_MEDIA = "application/json".toMediaType()
+        val DEFAULT_RETRY_DELAYS_MS = listOf(2_000L, 5_000L)
+
+        internal fun isRetryable(code: Int): Boolean = code == 408 || code == 429 || code >= 500
     }
 }
