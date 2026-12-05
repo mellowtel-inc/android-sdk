@@ -27,6 +27,9 @@ import com.mellowtel.sdk.util.Logger
 class MellowtelService : Service() {
 
     private var crawlEngine: CrawlEngine? = null
+
+    /** False when onCreate bailed out (no consent, or Android refused the foreground start). */
+    private var started = false
     private val wsManager = WebSocketManager.getInstance()
 
     override fun onCreate() {
@@ -66,6 +69,7 @@ class MellowtelService : Service() {
 
             val nodeId = IdentityManager.getOrGenerateIdentifier(this, getConfigKey())
             wsManager.initialize(this, nodeId)
+            started = true
             Logger.log("MellowtelService started")
         } catch (e: Exception) {
             Logger.error("MellowtelService failed to start: ${e.message}", e)
@@ -77,6 +81,12 @@ class MellowtelService : Service() {
         // Covers a sticky restart and consent withdrawn while the service was alive.
         if (!ConsentManager.isOptedIn(this)) {
             Logger.warn("MellowtelService stopping: user has not opted in")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // onCreate failed (for example Android 15+ refused the foreground start). Without this the
+        // socket below would open in a service that is already stopping.
+        if (!started) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -119,6 +129,23 @@ class MellowtelService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /**
+     * Android 15+ caps dataSync foreground services at 6 hours a day for apps targeting 35+ and
+     * calls this when the time is up. The service must stop within seconds or Android crashes the
+     * host app. Declared without `override` because the SDK compiles against API 34, where this
+     * overload does not exist yet; the runtime still dispatches to it. Add `override` when
+     * compileSdk moves to 35+.
+     */
+    @Suppress("unused")
+    fun onTimeout(startId: Int, fgsType: Int) {
+        shutDown("Android foreground service time limit reached")
+    }
+
+    /** API 34 variant, called for short services. Same handling. */
+    override fun onTimeout(startId: Int) {
+        shutDown("Android foreground service time limit reached")
+    }
 
     /** Removes the notification and stops the service; onDestroy releases the socket and engine. */
     private fun shutDown(reason: String) {
