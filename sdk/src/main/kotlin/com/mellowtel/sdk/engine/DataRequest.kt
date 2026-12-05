@@ -40,7 +40,12 @@ data class DataRequest(
     @SerializedName("screen_height") val screenHeight: Int = 768,
     @SerializedName("classNamesToBeRemoved") val classNamesToBeRemoved: List<String> = emptyList(),
     @SerializedName("BATCH_execution") val batchExecution: Boolean = false,
-    @SerializedName("batch_id") val batchId: String? = null
+    @SerializedName("batch_id") val batchId: String? = null,
+    /** Echoed back in the upload, as Electron does. Electron's defaults. */
+    @SerializedName("fastLane") val fastLane: Boolean = true,
+    @SerializedName("htmlTransformer") val htmlTransformer: String = "none",
+    /** The job exactly as it arrived; sent back as requestMessageInfo like Electron. */
+    @Transient val rawJson: String? = null
 ) {
     companion object {
         private val gson = Gson()
@@ -74,7 +79,10 @@ data class DataRequest(
             screenHeight = parseSize(obj.get("screen_height"), 768),
             classNamesToBeRemoved = parseStringList(obj.get("classNamesToBeRemoved")),
             batchExecution = obj.bool("BATCH_execution") ?: false,
-            batchId = obj.str("batch_id")?.takeIf { it.isNotEmpty() }
+            batchId = obj.str("batch_id")?.takeIf { it.isNotEmpty() },
+            fastLane = obj.bool("fastLane") ?: true,
+            htmlTransformer = obj.str("htmlTransformer") ?: "none",
+            rawJson = obj.toString()
         )
 
         /** Accepts 1024, "1024" or "1024px". */

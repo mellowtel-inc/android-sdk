@@ -106,7 +106,9 @@ class CrawlEngine(context: Context) {
                     CrawlResult.Success(
                         html = html,
                         markdown = if (request.saveMarkdown) toMarkdown(html) else "",
-                        text = if (request.saveText) extractor.extractText(html) else ""
+                        text = if (request.saveText) extractor.extractText(html) else "",
+                        statusCode = response.code,
+                        finalUrl = response.request.url.toString()
                     )
                 }
             }
@@ -152,7 +154,9 @@ class CrawlEngine(context: Context) {
                     CrawlResult.Success(
                         html = body,
                         markdown = if (request.saveMarkdown) toMarkdown(body) else "",
-                        text = body
+                        text = body,
+                        statusCode = response.code,
+                        finalUrl = response.request.url.toString()
                     )
                 }
             }

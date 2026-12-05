@@ -2,8 +2,10 @@ package com.mellowtel.sdk.engine
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.google.gson.Gson
@@ -22,8 +24,34 @@ import kotlin.coroutines.resume
 
 /** Result of rendering one job. */
 sealed class CrawlResult {
-    data class Success(val html: String, val markdown: String, val text: String) : CrawlResult()
+    data class Success(
+        val html: String,
+        val markdown: String,
+        val text: String,
+        val actionResults: List<ActionResult> = emptyList(),
+        /** HTTP status of the main document. */
+        val statusCode: Int = 200,
+        /** Where the page ended up after redirects and navigation; null means the job's url. */
+        val finalUrl: String? = null
+    ) : CrawlResult()
     data class Error(val message: String) : CrawlResult()
+}
+
+/** One action step's outcome, in Electron's ActionResult format. */
+data class ActionResult(
+    val index: Int,
+    val type: String,
+    /** "ok", "skipped", "timeout" or "failed", as in Electron. */
+    val status: String,
+    val durationMs: Long,
+    val reason: String? = null,
+    val selector: String? = null
+)
+
+/** What to do for one action: run a script, or fail without touching the page. */
+internal sealed class ActionPlan {
+    data class Run(val script: String) : ActionPlan()
+    data class Fail(val reason: String) : ActionPlan()
 }
 
 /**
@@ -83,8 +111,7 @@ class ContentExtractor(private val pool: WebViewPool) {
                     // Conversion is CPU bound: keep it off the main thread, under its own timeout.
                     val raw = html.html
                     withContext(Dispatchers.Default) {
-                        CrawlResult.Success(
-                            html = raw,
+                        html.copy(
                             markdown = if (request.saveMarkdown) convertSafely(raw) else "",
                             text = if (request.saveText) extractText(raw) else ""
                         )
@@ -129,6 +156,10 @@ class ContentExtractor(private val pool: WebViewPool) {
             // must not run the actions again; they only end a pending navigation wait.
             val started = AtomicBoolean(false)
             val navigation = NavigationWatcher()
+            val actionResults = mutableListOf<ActionResult>()
+            // WebView reports only error statuses for the main document; no error means 200.
+            // The last main-document error seen during the job wins.
+            var mainStatus = 200
 
             main.post {
                 try {
@@ -140,10 +171,26 @@ class ContentExtractor(private val pool: WebViewPool) {
                             }
                             val waitMs = request.waitBeforeScraping.coerceIn(0, 30) * 1000L
                             main.postDelayed({
-                                runActions(view, request.actions, navigation) {
-                                    extractContent(view, request) { result -> finish(result) }
+                                runActions(view, request.actions, navigation, actionResults) {
+                                    extractContent(view, request) { result ->
+                                        finish(
+                                            if (result is CrawlResult.Success) result.copy(
+                                                actionResults = actionResults.toList(),
+                                                statusCode = mainStatus,
+                                                finalUrl = view.url
+                                            ) else result
+                                        )
+                                    }
                                 }
                             }, waitMs)
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView,
+                            req: WebResourceRequest,
+                            response: WebResourceResponse
+                        ) {
+                            if (req.isForMainFrame) mainStatus = response.statusCode
                         }
 
                         // In-page navigation (history.pushState in single-page apps), like
@@ -173,51 +220,97 @@ class ContentExtractor(private val pool: WebViewPool) {
             }
         }
 
-    /** Runs the job's scripted interactions in order, then continues. Must run on the main thread. */
+    /**
+     * Runs the job's scripted interactions in order, recording one [ActionResult] per step in
+     * Electron's format, then continues. Like Electron's default (onActionError "continue"), a
+     * failed step is recorded and the next one still runs. Main thread only.
+     */
     private fun runActions(
         webView: WebView,
         actions: List<Map<String, Any>>,
         navigation: NavigationWatcher,
+        results: MutableList<ActionResult>,
         onDone: () -> Unit
     ) {
-        if (actions.isEmpty()) {
+        val list = actions.take(MAX_ACTIONS)
+        if (list.isEmpty()) {
             onDone()
             return
         }
+        val main = Handler(Looper.getMainLooper())
 
         fun step(index: Int) {
-            if (index >= actions.size) {
+            if (index >= list.size) {
                 onDone()
                 return
             }
-            val action = actions[index]
-            if (action["type"]?.toString()?.lowercase() == "wait") {
-                runWait(webView, action) { step(index + 1) }
-                return
-            }
-            val script = buildActionScript(action)
-            if (script == null) {
+            val action = list[index]
+            val type = action["type"]?.toString().orEmpty()
+            val started = SystemClock.elapsedRealtime()
+            var advanced = false
+            var status = STATUS_OK
+            var reason: String? = null
+
+            // Records this step exactly once and moves on.
+            fun advance() {
+                if (advanced) return
+                advanced = true
+                results += ActionResult(
+                    index = index,
+                    type = type,
+                    status = status,
+                    durationMs = SystemClock.elapsedRealtime() - started,
+                    reason = reason,
+                    selector = action["selector"]?.toString()
+                )
+                if (status != STATUS_OK) Logger.log("[actions] $type $status (${reason ?: "-"})")
                 step(index + 1)
-                return
             }
-            val main = Handler(Looper.getMainLooper())
-            val next = { step(index + 1) }
-            try {
-                if (mayNavigate(action)) {
-                    // Like Electron: after a click, wait up to 2s for a page load (or an in-page
-                    // navigation), then carry on either way.
-                    navigation.expect(main, NAVIGATION_WAIT_MS, next)
-                    webView.evaluateJavascript(script, null)
-                } else {
-                    webView.evaluateJavascript(script) {
-                        // Give the page a beat to react before the next action.
-                        main.postDelayed(next, ACTION_GAP_MS)
-                    }
+            fun fail(s: String, r: String) {
+                status = s
+                reason = r
+                advance()
+            }
+
+            if (type.lowercase() == "wait") {
+                runWait(webView, action) { s, r ->
+                    status = s
+                    reason = r
+                    advance()
                 }
-            } catch (e: Exception) {
-                Logger.warn("Action ${index} failed: ${e.message}")
-                navigation.cancel()
-                step(index + 1)
+                return
+            }
+
+            when (val plan = planAction(action)) {
+                is ActionPlan.Fail -> fail(STATUS_FAILED, plan.reason)
+                is ActionPlan.Run -> try {
+                    if (mayNavigate(action)) {
+                        // Like Electron: after a click, wait up to 2s for a page load (or an
+                        // in-page navigation), then carry on either way. A step that clearly
+                        // failed (element missing) does not wait.
+                        navigation.expect(main, NAVIGATION_WAIT_MS) { advance() }
+                        webView.evaluateJavascript(plan.script) { raw ->
+                            val outcome = scriptOutcome(unescapeJs(raw))
+                            if (outcome != null) {
+                                navigation.cancel()
+                                fail(STATUS_FAILED, outcome)
+                            }
+                        }
+                    } else {
+                        webView.evaluateJavascript(plan.script) { raw ->
+                            val outcome = scriptOutcome(unescapeJs(raw))
+                            if (outcome != null) {
+                                status = STATUS_FAILED
+                                reason = outcome
+                            }
+                            // Give the page a beat to react before the next action.
+                            main.postDelayed({ advance() }, ACTION_GAP_MS)
+                        }
+                    }
+                } catch (e: Exception) {
+                    navigation.cancel()
+                    fail(STATUS_FAILED, e.message ?: "error")
+                }
             }
         }
         step(0)
@@ -225,14 +318,22 @@ class ContentExtractor(private val pool: WebViewPool) {
 
     /**
      * The wait action, matching Electron: with a selector, poll until it appears (up to the
-     * action's timeoutMs); otherwise sleep for `milliseconds`. Runs on the main thread and never
-     * blocks it. The job's own timeout still bounds the whole run.
+     * action's timeoutMs, else "timeout"); otherwise sleep for `milliseconds`. A wait with
+     * neither fails, as in Electron. Never blocks the main thread; the job timeout bounds it.
      */
-    private fun runWait(webView: WebView, action: Map<String, Any>, onDone: () -> Unit) {
+    private fun runWait(
+        webView: WebView,
+        action: Map<String, Any>,
+        onDone: (status: String, reason: String?) -> Unit
+    ) {
         val main = Handler(Looper.getMainLooper())
         val selector = action["selector"]?.toString()?.takeIf { it.isNotBlank() }
         if (selector == null) {
-            main.postDelayed(onDone, waitDurationMs(action))
+            if (action["milliseconds"] == null) {
+                onDone(STATUS_FAILED, "missing_wait_condition")
+                return
+            }
+            main.postDelayed({ onDone(STATUS_OK, null) }, waitDurationMs(action))
             return
         }
 
@@ -242,49 +343,70 @@ class ContentExtractor(private val pool: WebViewPool) {
             try {
                 webView.evaluateJavascript(probe) { found ->
                     when {
-                        found == "true" -> onDone()
-                        System.currentTimeMillis() >= deadline -> {
-                            Logger.warn("wait: selector $selector not found before timeout")
-                            onDone()
-                        }
+                        found == "true" -> onDone(STATUS_OK, null)
+                        System.currentTimeMillis() >= deadline -> onDone(STATUS_TIMEOUT, "wait_condition")
                         else -> main.postDelayed({ poll() }, WAIT_POLL_MS)
                     }
                 }
             } catch (e: Exception) {
-                Logger.warn("wait failed: ${e.message}")
-                onDone()
+                onDone(STATUS_FAILED, e.message ?: "error")
             }
         }
         poll()
     }
 
-    /** Translates one wire action into JavaScript. Unknown types are skipped. */
-    private fun buildActionScript(action: Map<String, Any>): String? {
-        val type = action["type"]?.toString() ?: return null
-        val selector = action["selector"]?.toString()?.let { jsString(it) }
+    /**
+     * Translates one wire action into JavaScript that returns 'ok' or a failure reason, or into
+     * an immediate failure. Anything Android cannot do fails as "unsupported_on_android" rather
+     * than being skipped, so the job's actionsFailed flag tells the server.
+     */
+    private fun planAction(action: Map<String, Any>): ActionPlan {
+        val type = action["type"]?.toString()?.lowercase()
+        if (type.isNullOrEmpty()) return ActionPlan.Fail("missing_type")
+        val selector = action["selector"]?.toString()?.takeIf { it.isNotBlank() }?.let { jsString(it) }
         val value = action["value"]?.toString()?.let { jsString(it) }
+        val needsSelector = ActionPlan.Fail("missing_selector")
 
-        return when (type.lowercase()) {
-            "click" -> selector?.let { "document.querySelector($it)?.click();" }
-            "scroll" -> "window.scrollTo(0, document.body.scrollHeight);"
+        return when (type) {
+            "click" -> selector?.let {
+                ActionPlan.Run(
+                    "(function(){var e=document.querySelector($it);" +
+                        "if(!e)return 'not_found';e.click();return 'ok';})()"
+                )
+            } ?: needsSelector
+            "scroll" -> ActionPlan.Run(
+                "(function(){window.scrollTo(0,document.body.scrollHeight);return 'ok';})()"
+            )
             // Electron's fill: replace the value of the element matching `selector`.
-            "fill" -> if (selector != null && value != null) {
-                setValueScript("document.querySelector($selector)", value, append = false)
-            } else null
+            "fill", "fill_input", "fill_textarea" -> selector?.let {
+                ActionPlan.Run(setValueScript("document.querySelector($it)", value ?: "\"\"", append = false))
+            } ?: needsSelector
             // Electron's type: type `text` into the focused element. Android's older form
             // (`selector` + `value`) is still accepted.
-            "type" -> {
+            "type", "write" -> {
                 val text = action["text"]?.toString()?.let { jsString(it) } ?: value
                 when {
-                    text == null -> null
+                    text == null -> ActionPlan.Fail("missing_text")
                     selector != null ->
-                        setValueScript("document.querySelector($selector)", text, append = true)
-                    else -> setValueScript("document.activeElement", text, append = true)
+                        ActionPlan.Run(setValueScript("document.querySelector($selector)", text, append = true))
+                    else -> ActionPlan.Run(setValueScript("document.activeElement", text, append = true))
                 }
             }
-            "submit" -> selector?.let { "document.querySelector($it)?.submit();" }
-            "evaluate", "script" -> action["script"]?.toString()
-            else -> null
+            "submit" -> selector?.let {
+                ActionPlan.Run(
+                    "(function(){var e=document.querySelector($it);if(!e)return 'not_found';" +
+                        "var f=e.tagName==='FORM'?e:e.form;if(!f)return 'not_a_form';" +
+                        "f.submit();return 'ok';})()"
+                )
+            } ?: needsSelector
+            // Android extension (Electron has no evaluate step). Runs in the page's global scope.
+            "evaluate", "script" -> action["script"]?.toString()?.let { src ->
+                ActionPlan.Run(
+                    "(function(){try{(0,eval)(${jsString(src)});return 'ok';}" +
+                        "catch(err){return 'error: '+((err&&err.message)||err);}})()"
+                )
+            } ?: ActionPlan.Fail("missing_script")
+            else -> ActionPlan.Fail(UNSUPPORTED)
         }
     }
 
@@ -379,22 +501,36 @@ class ContentExtractor(private val pool: WebViewPool) {
          * @param value already JSON-encoded string literal.
          */
         internal fun setValueScript(target: String, value: String, append: Boolean): String =
-            "(function(){var e=$target;if(!e)return false;var v=$value;" +
+            "(function(){var e=$target;if(!e)return 'not_found';var v=$value;" +
                 "if(e.focus)e.focus();" +
                 "if(e.isContentEditable){" +
                 (if (append) "" else "e.textContent='';") +
-                "document.execCommand('insertText',false,v);return true;}" +
-                "if(!('value' in e))return false;" +
+                "document.execCommand('insertText',false,v);return 'ok';}" +
+                "if(!('value' in e))return 'not_fillable';" +
                 "var next=${if (append) "(e.value||'')+v" else "v"};" +
                 "var p=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:" +
                 "e instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;" +
                 "var d=Object.getOwnPropertyDescriptor(p,'value');" +
                 "if(d&&d.set){d.set.call(e,next);}else{e.value=next;}" +
                 "e.dispatchEvent(new Event('input',{bubbles:true}));" +
-                "e.dispatchEvent(new Event('change',{bubbles:true}));return true;})();"
+                "e.dispatchEvent(new Event('change',{bubbles:true}));return 'ok';})()"
 
         const val ACTION_GAP_MS = 250L
         const val NAVIGATION_WAIT_MS = 2_000L
+        /** Electron's MAX_ACTIONS: later steps are ignored. */
+        const val MAX_ACTIONS = 50
+
+        const val STATUS_OK = "ok"
+        const val STATUS_FAILED = "failed"
+        const val STATUS_TIMEOUT = "timeout"
+        const val UNSUPPORTED = "unsupported_on_android"
+
+        /**
+         * Reads what an action script returned: null when it succeeded, else the failure reason.
+         * A script cut short by navigation returns nothing, which counts as success.
+         */
+        internal fun scriptOutcome(returned: String): String? =
+            if (returned.isEmpty() || returned == STATUS_OK) null else returned
 
         /** Actions after which Electron waits for a possible page load. */
         internal fun mayNavigate(action: Map<String, Any>): Boolean =

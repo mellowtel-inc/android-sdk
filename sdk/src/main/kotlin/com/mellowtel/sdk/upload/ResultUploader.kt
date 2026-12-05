@@ -1,6 +1,8 @@
 package com.mellowtel.sdk.upload
 
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import com.mellowtel.sdk.engine.CrawlResult
 import com.mellowtel.sdk.engine.DataRequest
 import com.mellowtel.sdk.util.Logger
@@ -44,22 +46,7 @@ class ResultUploader(
         endpointOverride: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         try {
-            val json = JsonObject().apply {
-                addProperty("recordID", request.recordID)
-                addProperty("url", request.url)
-                addProperty("final_url", request.url)
-                addProperty("orgId", request.orgId)
-                addProperty("node_identifier", nodeIdentifier)
-                addProperty("saveHtml", request.saveHtml)
-                addProperty("saveMarkdown", request.saveMarkdown)
-                addProperty("saveText", request.saveText)
-                addProperty("BATCH_execution", request.batchExecution)
-                addProperty("batch_id", request.batchId ?: "")
-                addProperty("website_unreachable", false)
-                if (request.saveHtml) addProperty("content", result.html)
-                if (request.saveMarkdown) addProperty("markDown", result.markdown)
-                if (request.saveText) addProperty("text", result.text)
-            }
+            val json = buildCrawlBody(request, result, nodeIdentifier)
 
             val endpoint = endpointOverride.ifEmpty { request.saveHtmlEndpoint }
             val ok = postWithRetry(endpoint, json.toString(), "Upload ${request.recordID}")
@@ -132,6 +119,56 @@ class ResultUploader(
 
     internal companion object {
         val JSON_MEDIA = "application/json".toMediaType()
+
+        /**
+         * The upload body, with the same fields and order as Electron's saveCrawl. Android has no
+         * cereal or file downloads, so those fields carry Electron's empty values.
+         */
+        internal fun buildCrawlBody(
+            request: DataRequest,
+            result: CrawlResult.Success,
+            nodeIdentifier: String
+        ): JsonObject = JsonObject().apply {
+            addProperty("recordID", request.recordID)
+            addProperty("fastLane", request.fastLane)
+            addProperty("url", request.url)
+            addProperty("htmlTransformer", request.htmlTransformer)
+            addProperty("orgId", request.orgId)
+            addProperty("saveText", request.saveText)
+            addProperty("node_identifier", nodeIdentifier)
+            addProperty("BATCH_execution", request.batchExecution)
+            addProperty("batch_id", request.batchId ?: "")
+            addProperty("final_url", result.finalUrl?.takeIf { it.isNotEmpty() } ?: request.url)
+            addProperty("website_unreachable", false)
+            addProperty("statusCode", result.statusCode)
+            add("requestMessageInfo", rawJob(request))
+            addProperty("saveHtml", request.saveHtml)
+            addProperty("saveMarkdown", request.saveMarkdown)
+            addProperty("cereal_result", """{"data":{},"success":true}""")
+            addProperty("file_name_bytes", "")
+            add("actionResults", JsonArray().apply {
+                result.actionResults.forEach { r ->
+                    add(JsonObject().apply {
+                        addProperty("index", r.index)
+                        addProperty("type", r.type)
+                        addProperty("status", r.status)
+                        addProperty("durationMs", r.durationMs)
+                        r.reason?.let { addProperty("reason", it) }
+                        r.selector?.let { addProperty("selector", it) }
+                    })
+                }
+            })
+            addProperty("actionsFailed", result.actionResults.any { it.status == "failed" || it.status == "timeout" })
+            if (request.saveHtml) addProperty("content", result.html)
+            if (request.saveMarkdown) addProperty("markDown", result.markdown)
+            if (request.saveText) addProperty("text", result.text)
+        }
+
+        private fun rawJob(request: DataRequest): JsonObject = try {
+            request.rawJson?.let { JsonParser.parseString(it).asJsonObject } ?: JsonObject()
+        } catch (e: Exception) {
+            JsonObject()
+        }
         val DEFAULT_RETRY_DELAYS_MS = listOf(2_000L, 5_000L)
 
         internal fun isRetryable(code: Int): Boolean = code == 408 || code == 429 || code >= 500
