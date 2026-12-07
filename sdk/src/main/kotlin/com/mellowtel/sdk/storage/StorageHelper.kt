@@ -46,6 +46,8 @@ class StorageHelper(context: Context) {
         prefs.edit().putInt(key, value).commit()
     }
 
+    fun contains(key: String): Boolean = prefs.contains(key)
+
     fun remove(key: String) {
         prefs.edit().remove(key).commit()
     }

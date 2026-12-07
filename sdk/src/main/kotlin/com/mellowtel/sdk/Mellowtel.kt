@@ -47,6 +47,7 @@ object Mellowtel {
             Logger.log("User not opted in, not starting")
             return
         }
+        StorageHelper(context).putBoolean(Constants.PREF_SERVICE_ENABLED, true)
         try {
             val intent = Intent(context, MellowtelService::class.java)
             ContextCompat.startForegroundService(context, intent)
@@ -58,6 +59,7 @@ object Mellowtel {
     /** Stops the service and closes the socket. */
     @JvmStatic
     fun stop(context: Context) {
+        StorageHelper(context).putBoolean(Constants.PREF_SERVICE_ENABLED, false)
         try {
             context.stopService(Intent(context, MellowtelService::class.java))
         } catch (e: Exception) {
@@ -65,7 +67,12 @@ object Mellowtel {
         }
     }
 
-    /** Shows the built-in consent dialog. Call from an Activity. */
+    /**
+     * Asks for consent with the built-in dialog. Call from an Activity.
+     *
+     * The user is asked once. After that no dialog appears and [callback] gets their saved answer,
+     * so this is safe to call on every launch. Use [showConsentSettings] to let them change it.
+     */
     @JvmStatic
     @JvmOverloads
     fun requestConsent(
@@ -73,11 +80,13 @@ object Mellowtel {
         incentiveText: String = "",
         callback: (Boolean) -> Unit
     ) {
-        ConsentManager.showConsentDialog(activity, incentiveText, callback)
+        ConsentManager.requestConsent(
+            activity, ConsentManager.ConsentConfig(benefit = incentiveText), callback
+        )
     }
 
     /**
-     * Shows the consent dialog with full control over its copy and legal links.
+     * Same as above, with full control over the dialog's copy and legal links.
      *
      * ```
      * Mellowtel.requestConsent(
@@ -92,7 +101,28 @@ object Mellowtel {
         config: ConsentManager.ConsentConfig,
         callback: (Boolean) -> Unit
     ) {
-        ConsentManager.showConsentDialog(activity, config, callback)
+        ConsentManager.requestConsent(activity, config, callback)
+    }
+
+    /**
+     * Lets the user turn sharing on or off. Link it from the app's settings screen.
+     *
+     * Turning it on starts the node, turning it off stops it. [callback] gets the resulting state.
+     * Requires [init] first.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun showConsentSettings(
+        activity: Activity,
+        config: ConsentManager.ConsentConfig = ConsentManager.ConsentConfig(),
+        callback: (Boolean) -> Unit = {}
+    ) {
+        require(isInitialized) { "Call Mellowtel.init() first" }
+        val wasOptedIn = isOptedIn(activity)
+        ConsentManager.showConsentSettings(activity, config) { optedIn ->
+            if (optedIn && !wasOptedIn) start(activity)
+            callback(optedIn)
+        }
     }
 
     /** Records consent when the host app runs its own consent UI. */
@@ -105,11 +135,14 @@ object Mellowtel {
     @JvmStatic
     fun optOut(context: Context) {
         ConsentManager.setOptIn(context, false)
-        stop(context)
     }
 
     @JvmStatic
     fun isOptedIn(context: Context): Boolean = ConsentManager.isOptedIn(context)
+
+    /** True or false once the user has answered, null if they were never asked. */
+    @JvmStatic
+    fun getOptInStatus(context: Context): Boolean? = ConsentManager.getOptInStatus(context)
 
     @JvmStatic
     fun getNodeId(context: Context): String {

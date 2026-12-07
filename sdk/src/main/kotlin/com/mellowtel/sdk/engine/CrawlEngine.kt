@@ -36,14 +36,18 @@ class CrawlEngine(context: Context) {
 
     private val appContext: Context = context.applicationContext
     private val pool = WebViewPool(appContext)
-    private val extractor = ContentExtractor(pool)
-    private val uploader = ResultUploader()
+
+    /** Only while a debug build points at a local test backend; see [Endpoints.hasOverrides]. */
+    private val allowPrivate = { Endpoints.hasOverrides(appContext) }
+    private val extractor = ContentExtractor(pool, allowPrivate)
+    private val uploader = ResultUploader(allowPrivate = allowPrivate)
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     /** Only one job renders at a time; the pool holds a single WebView. */
     private val renderSlot = Semaphore(1)
 
     private val httpClient = OkHttpClient.Builder()
+        .socketFactory(AddressGuard.socketFactory(allowPrivate))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -67,9 +71,14 @@ class CrawlEngine(context: Context) {
 
             when (result) {
                 is CrawlResult.Success -> {
-                    uploader.saveCrawl(request, result, nodeIdentifier(), saveEndpointOverride())
-                    RequestCounter.incrementRequestCount(appContext)
-                    Logger.log("Job ${request.recordID} completed")
+                    // Like Electron, a job only counts once its result reached the server.
+                    val uploaded = uploader.saveCrawl(request, result, nodeIdentifier(), saveEndpointOverride())
+                    if (uploaded) {
+                        RequestCounter.incrementRequestCount(appContext)
+                        Logger.log("Job ${request.recordID} completed")
+                    } else {
+                        Logger.error("Job ${request.recordID} failed: result could not be uploaded")
+                    }
                 }
                 is CrawlResult.Error -> {
                     Logger.error("Job ${request.recordID} failed: ${result.message}")
@@ -98,7 +107,13 @@ class CrawlEngine(context: Context) {
                         return@withTimeout CrawlResult.Error("HTTP ${response.code}")
                     }
                     val html = response.body?.string().orEmpty()
-                    CrawlResult.Success(html = html, markdown = "", text = "")
+                    CrawlResult.Success(
+                        html = html,
+                        markdown = if (request.saveMarkdown) toMarkdown(html) else "",
+                        text = if (request.saveText) extractor.extractText(html) else "",
+                        statusCode = response.code,
+                        finalUrl = response.request.url.toString()
+                    )
                 }
             }
         } catch (e: Exception) {
@@ -143,7 +158,9 @@ class CrawlEngine(context: Context) {
                     CrawlResult.Success(
                         html = body,
                         markdown = if (request.saveMarkdown) toMarkdown(body) else "",
-                        text = body
+                        text = body,
+                        statusCode = response.code,
+                        finalUrl = response.request.url.toString()
                     )
                 }
             }
