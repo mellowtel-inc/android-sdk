@@ -16,6 +16,7 @@ object Constants {
     const val HEALTH_CHECK_INTERVAL_MS = 900_000L  // 15 minutes
     const val RECONNECT_DELAY_MS = 5_000L          // first retry; doubles on each failure
     const val MAX_RECONNECT_DELAY_MS = 300_000L    // retries never wait longer than 5 minutes
+    const val APPROVAL_VALID_MS = 1_800_000L       // an approval answer is kept for 30 minutes
     const val JOB_TIMEOUT_MS = 60_000L             // 60 seconds per job
     const val MARKDOWN_TIMEOUT_MS = 15_000L        // cap on HTML -> Markdown conversion
     const val WEBVIEW_ACQUIRE_TIMEOUT_MS = 50_000L
@@ -32,6 +33,9 @@ object Constants {
     const val PREF_RATE_LIMIT_COUNT = "mellowtel_rate_limit_count"
     const val PREF_REQUEST_COUNT_TOTAL = "mellowtel_request_count_total"
     const val PREF_REQUEST_COUNT_DAILY = "mellowtel_request_count_daily"
+    const val PREF_APPROVAL_RESULT = "mellowtel_approval_result"
+    const val PREF_APPROVAL_NODE = "mellowtel_approval_node"
+    const val PREF_APPROVAL_TIMESTAMP = "mellowtel_approval_timestamp"
     const val PREF_CONFIG_KEY = "mellowtel_config_key"
     /** True between the app's start() and stop(); the boot receiver only restarts a node the app left running. */
     const val PREF_SERVICE_ENABLED = "mellowtel_service_enabled"

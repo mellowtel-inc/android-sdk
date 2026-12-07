@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -82,6 +83,11 @@ class WebSocketManager private constructor() {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var healthCheckJob: Job? = null
 
+    internal var approval = ApprovalClient()
+
+    /** The approval check that comes before opening the socket. Guarded by [lock]. */
+    private var connectJob: Job? = null
+
     /** Guards [reconnectJob], [reconnectAttempts] and socket creation across socket, network and timer threads. */
     private val lock = Any()
     private var reconnectJob: Job? = null
@@ -125,12 +131,40 @@ class WebSocketManager private constructor() {
         }
     }
 
-    /** Callers hold [lock]. */
+    /** Asks the backend for approval, then opens the socket. Callers hold [lock]. */
     private fun establishConnection(context: Context): Boolean {
-        if (webSocket != null) return true
-        return try {
-            setState(ConnectionState.CONNECTING)
+        if (webSocket != null || connectJob != null) return true
+        setState(ConnectionState.CONNECTING)
+        // A test backend (debug builds only) has no approval endpoint.
+        if (Endpoints.wsUrl(context) != Constants.WS_URL) return openSocket(context)
 
+        val id = nodeId
+        connectJob = scope.launch {
+            val self = coroutineContext.job
+            val decision = approval.check(context, id)
+            synchronized(lock) {
+                // disconnect() ran meanwhile, so this answer no longer matters.
+                if (connectJob !== self) return@launch
+                connectJob = null
+                when (decision) {
+                    ApprovalClient.Decision.APPROVED -> openSocket(context)
+                    ApprovalClient.Decision.FAILED -> scheduleReconnect(context)
+                    ApprovalClient.Decision.DENIED -> {
+                        setState(ConnectionState.DISCONNECTED)
+                        reconnectAttempts = 0
+                        val waitMs = approval.remainingMs(context, id) + 1_000
+                        Logger.warn("Connection not approved, asking again in ${waitMs / 60_000} min")
+                        connectAfter(context, waitMs)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /** Callers hold [lock]. */
+    private fun openSocket(context: Context): Boolean {
+        return try {
             val speedMbps = SpeedTest.getLastSpeed(context)
             val url = "${Endpoints.wsUrl(context)}?device_id=$nodeId" +
                 "&version=${Constants.VERSION}" +
@@ -141,7 +175,7 @@ class WebSocketManager private constructor() {
             webSocket = client.newWebSocket(request, createWebSocketListener(context.applicationContext))
             true
         } catch (e: Exception) {
-            Logger.error("establishConnection failed: ${e.message}", e)
+            Logger.error("openSocket failed: ${e.message}", e)
             setState(ConnectionState.DISCONNECTED)
             false
         }
@@ -277,18 +311,26 @@ class WebSocketManager private constructor() {
     /** Retries with a growing wait (see [reconnectDelayMs]) until connected or told to stop. */
     private fun scheduleReconnect(context: Context) {
         synchronized(lock) {
-            if (isVoluntarilyDisconnected || webSocket != null) return
+            if (isVoluntarilyDisconnected || webSocket != null || connectJob != null) return
             if (reconnectJob?.isActive == true) return
             reconnectAttempts++
             val waitMs = withJitter(reconnectDelayMs(reconnectAttempts))
             setState(ConnectionState.RECONNECTING)
             Logger.log("Reconnecting in ${waitMs / 1000}s (attempt $reconnectAttempts)")
-            reconnectJob = scope.launch {
-                delay(waitMs)
-                synchronized(lock) {
-                    reconnectJob = null
-                    if (!isVoluntarilyDisconnected) establishConnection(context)
-                }
+            connectAfter(context, waitMs)
+        }
+    }
+
+    /** Callers hold [lock]. */
+    private fun connectAfter(context: Context, waitMs: Long) {
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(waitMs)
+            synchronized(lock) {
+                // Cancelled or replaced while waiting for the lock.
+                if (reconnectJob !== coroutineContext.job) return@launch
+                reconnectJob = null
+                if (!isVoluntarilyDisconnected) establishConnection(context)
             }
         }
     }
@@ -296,11 +338,12 @@ class WebSocketManager private constructor() {
     /** The network came back: skip the remaining wait and connect now. */
     private fun connectNow(context: Context) {
         synchronized(lock) {
-            if (isVoluntarilyDisconnected || webSocket != null) return
+            // If an attempt already under way fails on the old network, retry soon.
+            reconnectAttempts = 0
+            if (isVoluntarilyDisconnected || webSocket != null || connectJob != null) return
             Logger.log("Network available, reconnecting now")
             reconnectJob?.cancel()
             reconnectJob = null
-            reconnectAttempts = 0
             establishConnection(context)
         }
     }
@@ -334,6 +377,8 @@ class WebSocketManager private constructor() {
     fun disconnect(voluntary: Boolean = false) {
         synchronized(lock) {
             isVoluntarilyDisconnected = voluntary
+            connectJob?.cancel()
+            connectJob = null
             if (voluntary) {
                 reconnectJob?.cancel()
                 reconnectJob = null
