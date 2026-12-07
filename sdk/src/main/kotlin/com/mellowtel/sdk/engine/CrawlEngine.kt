@@ -36,14 +36,18 @@ class CrawlEngine(context: Context) {
 
     private val appContext: Context = context.applicationContext
     private val pool = WebViewPool(appContext)
-    private val extractor = ContentExtractor(pool)
-    private val uploader = ResultUploader()
+
+    /** Only while a debug build points at a local test backend; see [Endpoints.hasOverrides]. */
+    private val allowPrivate = { Endpoints.hasOverrides(appContext) }
+    private val extractor = ContentExtractor(pool, allowPrivate)
+    private val uploader = ResultUploader(allowPrivate = allowPrivate)
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     /** Only one job renders at a time; the pool holds a single WebView. */
     private val renderSlot = Semaphore(1)
 
     private val httpClient = OkHttpClient.Builder()
+        .socketFactory(AddressGuard.socketFactory(allowPrivate))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)

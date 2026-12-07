@@ -3,6 +3,7 @@ package com.mellowtel.sdk.upload
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.mellowtel.sdk.engine.AddressGuard
 import com.mellowtel.sdk.engine.CrawlResult
 import com.mellowtel.sdk.engine.DataRequest
 import com.mellowtel.sdk.util.Logger
@@ -23,12 +24,16 @@ import java.util.concurrent.TimeUnit
  * desktops. Only failures that can succeed later are retried (network errors, HTTP 408, 429, 5xx).
  *
  * @param retryDelaysMs pause before each retry; its size is the number of retries.
+ * @param allowPrivate lets uploads go to a private address. The job names its own save endpoint,
+ * so this stays off outside local testing.
  */
 class ResultUploader(
-    private val retryDelaysMs: List<Long> = DEFAULT_RETRY_DELAYS_MS
+    private val retryDelaysMs: List<Long> = DEFAULT_RETRY_DELAYS_MS,
+    allowPrivate: () -> Boolean = { false }
 ) {
 
     private val client = OkHttpClient.Builder()
+        .socketFactory(AddressGuard.socketFactory(allowPrivate))
         .connectTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)

@@ -1,5 +1,7 @@
 package com.mellowtel.sdk.engine
 
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -19,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
@@ -89,11 +92,16 @@ internal class NavigationWatcher {
 }
 
 /** Loads a URL in a pooled WebView and pulls the rendered DOM back out. */
-class ContentExtractor(private val pool: WebViewPool) {
+class ContentExtractor(
+    private val pool: WebViewPool,
+    /** Lets jobs reach private addresses. Local testing only. */
+    private val allowPrivate: () -> Boolean = { false }
+) {
 
     private val gson = Gson()
 
     suspend fun extract(request: DataRequest): CrawlResult {
+        if (!AddressGuard.isAllowedJobScheme(request.url)) return CrawlResult.Error("Blocked: not a web address")
         val webView = try {
             pool.acquire()
         } catch (e: TimeoutCancellationException) {
@@ -161,9 +169,55 @@ class ContentExtractor(private val pool: WebViewPool) {
             // The last main-document error seen during the job wins.
             var mainStatus = 200
 
+            val guarded = !allowPrivate()
+            fun isWeb(url: Uri) = url.scheme.equals("http", true) || url.scheme.equals("https", true)
+
+            fun block(view: WebView) {
+                Logger.warn("Job ${request.recordID}: ${AddressGuard.BLOCKED}")
+                finish(CrawlResult.Error(AddressGuard.BLOCKED))
+                main.post { try { view.stopLoading() } catch (_: Exception) {} }
+            }
+
+            // WebView does not report the address it connected to, so look up where the current
+            // page lives. Runs [onPublic] on the main thread unless the page is private.
+            fun ifPublic(view: WebView, onPublic: () -> Unit) {
+                val url = Uri.parse(view.url.orEmpty())
+                if (!guarded || !isWeb(url)) {
+                    onPublic()
+                    return
+                }
+                Thread {
+                    val blocked = AddressGuard.isBlockedHost(url.host)
+                    main.post { if (blocked) block(view) else if (!settled.get()) onPublic() }
+                }.start()
+            }
+
             main.post {
                 try {
                     webView.webViewClient = object : WebViewClient() {
+                        // Every page, frame, image and script request, but not where a redirect
+                        // leads. Called on a background thread, so a DNS lookup is fine here.
+                        override fun shouldInterceptRequest(
+                            view: WebView,
+                            req: WebResourceRequest
+                        ): WebResourceResponse? {
+                            if (!guarded || !isWeb(req.url) || !AddressGuard.isBlockedHost(req.url.host)) return null
+                            if (req.isForMainFrame) block(view)
+                            return WebResourceResponse(
+                                "text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0))
+                            )
+                        }
+
+                        // Page redirects. Main thread, so only the name is checked here.
+                        override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                            if (!guarded || !isWeb(req.url) || !AddressGuard.isBlockedName(req.url.host)) return false
+                            if (req.isForMainFrame) block(view)
+                            return true
+                        }
+
+                        // Catches a redirect to a public name with a private address.
+                        override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) = ifPublic(view) {}
+
                         override fun onPageFinished(view: WebView, url: String) {
                             if (!started.compareAndSet(false, true)) {
                                 navigation.navigated()
@@ -171,15 +225,19 @@ class ContentExtractor(private val pool: WebViewPool) {
                             }
                             val waitMs = request.waitBeforeScraping.coerceIn(0, 30) * 1000L
                             main.postDelayed({
-                                runActions(view, request.actions, navigation, actionResults) {
-                                    extractContent(view, request) { result ->
-                                        finish(
-                                            if (result is CrawlResult.Success) result.copy(
-                                                actionResults = actionResults.toList(),
-                                                statusCode = mainStatus,
-                                                finalUrl = view.url
-                                            ) else result
-                                        )
+                                ifPublic(view) {
+                                    runActions(view, request.actions, navigation, actionResults) {
+                                        ifPublic(view) {
+                                            extractContent(view, request) { result ->
+                                                finish(
+                                                    if (result is CrawlResult.Success) result.copy(
+                                                        actionResults = actionResults.toList(),
+                                                        statusCode = mainStatus,
+                                                        finalUrl = view.url
+                                                    ) else result
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }, waitMs)

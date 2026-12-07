@@ -19,7 +19,7 @@ import org.robolectric.RobolectricTestRunner
 class ResultUploaderRetryTest {
 
     private lateinit var server: MockWebServer
-    private val uploader = ResultUploader(retryDelaysMs = listOf(10L, 10L))
+    private val uploader = ResultUploader(retryDelaysMs = listOf(10L, 10L), allowPrivate = { true })
     private val request = DataRequest(url = "https://example.com", recordID = "rec-1", saveHtml = true)
     private val result = CrawlResult.Success(html = "<html></html>", markdown = "", text = "")
 
