@@ -2,7 +2,8 @@ package com.mellowtel.sdk.constants
 
 /** Protocol level constants. These mirror the TypeScript SDKs so the wire format stays identical. */
 object Constants {
-    const val VERSION = "1.0.0"
+    /** Sent as `version` to the approval API and the websocket. The release version is in build.gradle.kts. */
+    const val VERSION = "900.0.1"
     const val WS_URL = "wss://ws.mellow.tel"
     const val SAVE_ENDPOINT = "https://request.mellow.tel/"
     const val S3_UPLOAD_ENDPOINT = "https://request.mellow.tel/generate-upload-url"

@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Release version. The version sent to the backend is Constants.VERSION.
+version = "0.1.0"
+
 android {
     namespace = "com.mellowtel.sdk"
     compileSdk = 34

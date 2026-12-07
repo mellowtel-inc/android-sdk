@@ -59,6 +59,8 @@ You need an **integration id** from Mellowtel.
 
 ## Install
 
+Current version: **0.1.0** (beta).
+
 Copy `mellowtel-android.aar` into your app's `libs/` folder, then:
 
 ```kotlin
