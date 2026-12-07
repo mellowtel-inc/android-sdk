@@ -7,9 +7,14 @@
 
     <string name="mellowtel_consent_title">Support Developer</string>
     <string name="mellowtel_consent_subtitle">Help keep this app free</string>
-    <!-- %1$s is what the user gets in return, supplied by the host app. -->
-    <string name="mellowtel_consent_message">This app uses Mellowtel to share your unused internet bandwidth. In return, you get %1$s. You can opt out at any time in settings.</string>
-    <string name="mellowtel_consent_message_no_benefit">This app uses Mellowtel to share your unused internet bandwidth. You can opt out at any time in settings.</string>
+    <!-- What sharing means. Used by both the consent dialog and the settings dialog. -->
+    <string name="mellowtel_consent_disclosure">This app uses Mellowtel to share your internet connection. Companies load public web pages through your device, and the app developer gets paid.\n\nThose websites see your IP address. Sharing also runs when the app is closed and can use mobile data.</string>
+    <!-- %1$s is the disclosure, %2$s is what the user gets in return, supplied by the host app. -->
+    <string name="mellowtel_consent_message">%1$s\n\nIn return, you get %2$s. You can turn this off at any time in the app\'s settings.</string>
+    <string name="mellowtel_consent_message_no_benefit">%1$s\n\nYou can turn this off at any time in the app\'s settings.</string>
+    <string name="mellowtel_settings_title">Internet sharing is on</string>
+    <string name="mellowtel_settings_keep">Keep on</string>
+    <string name="mellowtel_settings_turn_off">Turn off</string>
     <string name="mellowtel_consent_accept">Accept — Support Developer</string>
     <string name="mellowtel_consent_decline">Decline</string>
     <string name="mellowtel_consent_terms">Terms</string>

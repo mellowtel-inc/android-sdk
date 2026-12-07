@@ -104,6 +104,12 @@ Mellowtel.requestConsent(
 Prefer your own consent UI? Skip `requestConsent()` and call `Mellowtel.optIn()` / `optOut()` from
 your settings screen, then `start()`.
 
+Add a settings entry that lets users change their mind:
+
+```kotlin
+Mellowtel.showConsentSettings(activity)   // turning it on starts the node, turning it off stops it
+```
+
 Watch `adb logcat -s Mellowtel` for `WebSocket connected as mllwtl_…` — that means the SDK connected
 and your app is a live node.
 
@@ -120,18 +126,20 @@ and your app is a live node.
 | `declineLabel` | `Decline` |
 | `termsUrl` / `privacyUrl` | Mellowtel's pages |
 
-Give users a visible way to opt out — a settings toggle calling `optOut()` is the minimum. The
-dialog promises exactly that.
+Give users a visible way to opt out: link `showConsentSettings()` from your settings screen, or add
+your own toggle calling `optOut()`. The dialog promises exactly that.
 
 # API
 
 | Method | Description |
 |---|---|
 | `init(context, integrationId)` | Load + persist node identity and key. No network. Call before `start()`. |
-| `requestConsent(activity, config, cb)` | Show the consent dialog once; persists the choice. Returns the opt-in result. |
+| `requestConsent(activity, config, cb)` | Ask once and save the choice. Later calls show nothing and return the saved answer. |
+| `showConsentSettings(activity, config, cb)` | Let the user turn sharing on or off; starts or stops the node. |
 | `start(context)` / `stop(context)` | Connect (gated on opt-in) / disconnect and stop the service. |
 | `optIn(context)` / `optOut(context)` | Set consent from your own UI. `optOut` also stops the service. |
 | `isOptedIn(context)` → `Boolean` | Current consent state. |
+| `getOptInStatus(context)` → `Boolean?` | Same, but `null` if the user was never asked. |
 | `getNodeId(context)` → `String` | Stable `mllwtl_<id>_<rand>` node id. |
 | `getConnectionState()` → `ConnectionState` | `DISCONNECTED` / `CONNECTING` / `CONNECTED` / `RECONNECTING`. |
 | `setLoggingEnabled(Boolean)` | Silence SDK logging in release builds. |
