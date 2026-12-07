@@ -2,9 +2,11 @@ package com.mellowtel.sdk.engine
 
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -169,6 +171,12 @@ class ContentExtractor(
             // The last main-document error seen during the job wins.
             var mainStatus = 200
 
+            // A page with a bad certificate is cancelled without onReceivedError, yet onPageFinished
+            // still fires, with the WebView empty. Only a page that really opened reaches
+            // doUpdateVisitedHistory (onPageStarted comes too early on old WebViews).
+            var pageShown = false
+            var certificateError = false
+
             val guarded = !allowPrivate()
             fun isWeb(url: Uri) = url.scheme.equals("http", true) || url.scheme.equals("https", true)
 
@@ -218,7 +226,17 @@ class ContentExtractor(
                         // Catches a redirect to a public name with a private address.
                         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) = ifPublic(view) {}
 
+                        // Also called for images and scripts, so it can't fail the job by itself.
+                        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                            certificateError = true
+                            handler.cancel()
+                        }
+
                         override fun onPageFinished(view: WebView, url: String) {
+                            if (certificateError && !pageShown) {
+                                finish(CrawlResult.Error("Load failed: bad certificate"))
+                                return
+                            }
                             if (!started.compareAndSet(false, true)) {
                                 navigation.navigated()
                                 return
@@ -254,6 +272,7 @@ class ContentExtractor(
                         // In-page navigation (history.pushState in single-page apps), like
                         // Electron's did-navigate-in-page.
                         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                            pageShown = true
                             if (started.get()) navigation.navigated()
                         }
 
