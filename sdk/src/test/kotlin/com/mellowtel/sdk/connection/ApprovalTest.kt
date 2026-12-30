@@ -6,6 +6,7 @@ import com.mellowtel.sdk.connection.ApprovalClient.Decision
 import com.mellowtel.sdk.constants.Constants
 import com.mellowtel.sdk.constants.Endpoints
 import com.mellowtel.sdk.storage.StorageHelper
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -47,6 +48,20 @@ class ApprovalTest {
     private fun waitFor(what: String, condition: () -> Boolean) {
         repeat(100) { if (condition()) return else Thread.sleep(50) }
         throw AssertionError("timed out waiting for $what, state=${manager.getState()}")
+    }
+
+    @Test
+    fun `websocket sends the same details as the other SDKs except ws_client`() {
+        val raw = manager.socketUrl(context, "mllwtl_a&b_1", 100)
+        assertTrue(raw.startsWith(Constants.WS_URL + "?"))
+        val url = raw.replaceFirst("wss://", "https://").toHttpUrl()
+        assertEquals("mllwtl_a&b_1", url.queryParameter("device_id"))
+        assertEquals(Constants.VERSION, url.queryParameter("version"))
+        assertEquals(context.packageName, url.queryParameter("plugin_id"))
+        assertEquals("100", url.queryParameter("speed_download"))
+        assertEquals("android", url.queryParameter("platform"))
+        assertEquals("android", url.queryParameter("manifest_version"))
+        assertEquals(null, url.queryParameter("ws_client"))
     }
 
     @Test

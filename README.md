@@ -59,18 +59,28 @@ You need an **integration id** from Mellowtel.
 
 ## Install
 
-Current version: **0.1.0** (beta).
+Current version: **0.1.0** (beta). See the [changelog](CHANGELOG.md).
 
-Copy `mellowtel-android.aar` into your app's `libs/` folder, then:
+The SDK is on Maven Central, so its own dependencies (OkHttp, Gson, coroutines, AndroidX) come with it:
 
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation(files("libs/mellowtel-android.aar"))
+    implementation("com.mellowtel:android-sdk:0.1.0")
+}
+```
 
-    // REQUIRED — an .aar carries no dependency metadata, so these are not resolved for you.
-    // Omitting them still COMPILES; the app then crashes at runtime on Mellowtel.init()
-    // with NoClassDefFoundError: com.google.gson.Gson
+`mavenCentral()` must be in your repositories, which new Android projects already have.
+
+<details>
+<summary>Using the .aar file instead</summary>
+
+An `.aar` file carries no dependency information, so add these yourself. Without them the app builds
+but crashes on `Mellowtel.init()` with `NoClassDefFoundError: com.google.gson.Gson`.
+
+```kotlin
+dependencies {
+    implementation(files("libs/mellowtel-android.aar"))
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
@@ -78,6 +88,17 @@ dependencies {
     implementation("com.google.code.gson:gson:2.11.0")
 }
 ```
+
+</details>
+
+## Google Play
+
+Before you ship to Google Play, read Google's
+[Device and Network Abuse policy](https://support.google.com/googleplay/android-developer/answer/16559646)
+and [SDK Requirements](https://support.google.com/googleplay/android-developer/answer/13323374). They
+limit apps that offer proxy services to third parties, and they make you responsible for the SDKs in
+your app. Talk to us on [Discord](https://discord.gg/GC8vwpDWC9) before you publish a Play Store app
+with this SDK.
 
 ## Permissions
 
@@ -153,7 +174,7 @@ your own toggle calling `optOut()`. The dialog promises exactly that.
 
 ## ProGuard / R8
 
-Nothing to add — the `.aar` ships consumer rules that keep the wire model intact.
+Nothing to add. The SDK ships its own keep rules, and it is tested in an app with R8 shrinking on.
 
 # How it works & what leaves the device
 
@@ -161,7 +182,7 @@ While the user is opted in, a foreground service connects to `wss://ws.mellow.te
 fetch **public** web pages, does so in a hidden WebView or a plain HTTP fetch (never a visible screen),
 converts the result to Markdown, and uploads it to `https://request.mellow.tel/`.
 
-- **To the server:** an anonymous node id, SDK version, platform, reported speed.
+- **To the server:** an anonymous node id, your app's package name, SDK version, platform, reported speed.
 - **In results:** the fetched **public page's** HTML/Markdown for the requested URL. Never the user's
   browsing data, cookies, or identity.
 
@@ -183,7 +204,6 @@ Android, not optional.
 - **Speed is not measured** — `SpeedTest` reports a fixed 100 Mbps.
 - **Markdown differs slightly** from the other SDKs, which use `turndown`; this one ships a
   purpose-built single-pass converter.
-- **Not published to Maven yet** — hence the manual dependency list above.
 - **Battery optimisation** — aggressive OEM battery managers may stop the service after long periods
   with the screen off. Doze itself is handled.
 
@@ -192,14 +212,18 @@ Android, not optional.
 ```bash
 ./gradlew :sdk:assembleRelease    # sdk/build/outputs/aar/sdk-release.aar
 ./gradlew :sdk:test               # unit tests
+./gradlew :sdk:publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false   # local test of the published package
 ```
+
+Releases go to Maven Central with `./gradlew :sdk:publishToMavenCentral`. It needs a Central Portal
+token and a signing key in `~/.gradle/gradle.properties`, never in this repo. Unsigned uploads are
+refused.
 
 Requires an Android SDK with platform 34 (`local.properties` → `sdk.dir`, or `ANDROID_HOME`).
 
 A demo app lives on the [`dev`](https://github.com/mellowtel-inc/android-sdk/tree/dev) branch: a test
 harness with consent, start/stop, node id, connection state, live request counters, and a scrolling
-SDK log. It consumes the SDK as a Gradle project dependency, so it does **not** exercise the `.aar`
-dependency behaviour described in [Install](#install).
+SDK log. It consumes the SDK as a Gradle project dependency, not as the published package.
 
 `Mellowtel.setTestEndpoints()` / `runTestJob()` exist for pointing a node at a local server during
 development. They are **no-ops in release builds**.

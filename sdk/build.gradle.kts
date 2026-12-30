@@ -1,10 +1,43 @@
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
+    id("com.vanniktech.maven.publish")
 }
 
 // Release version. The version sent to the backend is Constants.VERSION.
 version = "0.1.0"
+
+mavenPublishing {
+    coordinates("com.mellowtel", "android-sdk", version.toString())
+    publishToMavenCentral()
+    // Signing is switched on by RELEASE_SIGNING_ENABLED in gradle.properties.
+
+    pom {
+        name.set("Mellowtel Android SDK")
+        description.set("Lets Android apps earn by sharing a small part of the user's unused internet, with the user's consent.")
+        inceptionYear.set("2026")
+        url.set("https://github.com/mellowtel-inc/android-sdk")
+        licenses {
+            license {
+                name.set("GNU Lesser General Public License v3.0")
+                url.set("https://www.gnu.org/licenses/lgpl-3.0.txt")
+                distribution.set("repo")
+            }
+        }
+        developers {
+            developer {
+                id.set("mellowtel")
+                name.set("Mellowtel")
+                url.set("https://www.mellow.tel")
+            }
+        }
+        scm {
+            url.set("https://github.com/mellowtel-inc/android-sdk")
+            connection.set("scm:git:https://github.com/mellowtel-inc/android-sdk.git")
+            developerConnection.set("scm:git:ssh://git@github.com/mellowtel-inc/android-sdk.git")
+        }
+    }
+}
 
 android {
     namespace = "com.mellowtel.sdk"
