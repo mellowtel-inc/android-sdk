@@ -24,6 +24,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -162,15 +163,21 @@ class WebSocketManager private constructor() {
         return true
     }
 
+    /** The websocket address, with the same details the other SDKs send. `ws_client` is not sent yet. */
+    internal fun socketUrl(context: Context, id: String, speedMbps: Int): String =
+        "${Endpoints.wsUrl(context)}?device_id=${encode(id)}" +
+            "&version=${Constants.VERSION}" +
+            "&plugin_id=${encode(context.packageName)}" +
+            "&speed_download=$speedMbps" +
+            "&platform=${Constants.PLATFORM}" +
+            "&manifest_version=${Constants.PLATFORM}"
+
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
+
     /** Callers hold [lock]. */
     private fun openSocket(context: Context): Boolean {
         return try {
-            val speedMbps = SpeedTest.getLastSpeed(context)
-            val url = "${Endpoints.wsUrl(context)}?device_id=$nodeId" +
-                "&version=${Constants.VERSION}" +
-                "&platform=${Constants.PLATFORM}" +
-                "&speed_download=$speedMbps"
-
+            val url = socketUrl(context, nodeId, SpeedTest.getLastSpeed(context))
             val request = Request.Builder().url(url).build()
             webSocket = client.newWebSocket(request, createWebSocketListener(context.applicationContext))
             true
