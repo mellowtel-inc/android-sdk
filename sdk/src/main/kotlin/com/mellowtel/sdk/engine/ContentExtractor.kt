@@ -286,6 +286,17 @@ class ContentExtractor(
                             }
                         }
                     }
+                    // A file the WebView can't show (a zip, or a PDF on older WebViews) starts a
+                    // download and the page never finishes, so the job would wait for its timeout.
+                    // Nothing is saved. Like Electron, a download started later by an action is
+                    // only ignored.
+                    webView.setDownloadListener { _, _, _, mimeType, _ ->
+                        if (started.get()) return@setDownloadListener
+                        val type = mimeType?.takeIf { it.isNotBlank() } ?: "unknown type"
+                        Logger.warn("Job ${request.recordID}: address is a file download ($type)")
+                        finish(CrawlResult.Error("Load failed: file download ($type)"))
+                        main.post { try { webView.stopLoading() } catch (_: Exception) {} }
+                    }
                     webView.loadUrl(request.url)
                 } catch (e: Exception) {
                     finish(CrawlResult.Error("Could not start load: ${e.message}"))

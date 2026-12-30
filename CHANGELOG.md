@@ -14,6 +14,7 @@ First public release of the Mellowtel Android SDK.
 - Supports page actions (click, type, scroll, wait), HTML, Markdown and text results, and batch jobs.
 - Blocks jobs from reaching the phone itself or the user's home network.
 - Reports pages with a bad certificate as failed instead of uploading an empty page.
+- Fails a job right away when its address is a file download, instead of waiting for the timeout.
 - Limits work to one page at a time, 60 seconds per job and 15,000 jobs a day per device.
 
 **Requirements**
@@ -25,6 +26,5 @@ First public release of the Mellowtel Android SDK.
 - Plain `http://` pages fail unless the host app allows cleartext traffic.
 - A hostile page could still reach the home network through redirects inside the page, WebSockets or
   WebRTC.
-- Downloads and PDFs wait the full 60 seconds before they fail.
 - On Android 15 and newer, apps that target API 35 or higher may have the service limited to six hours
   a day.
